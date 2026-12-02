@@ -1,0 +1,6 @@
+# Public repository: only the addon as players get it (same files as the release zip).
+# Developer tools, tests, notes and RestedXP comparisons stay on the owner's PC.
+Dev/
+CLAUDE.md
+.claude/
+*.zip

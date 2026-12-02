@@ -1,0 +1,499 @@
+Questweaver changelog
+
+5.13.0 - The whole way to 60: one continent at a time, your race's quests
+- One continent at a time, like a hand-made guide: the journey stays on yours while it still
+  has enough to do at your level, then takes you across to the one with the most. Quests over
+  the sea wait on the Journey page ("on Eastern Kingdoms: when your journey takes you there")
+  and are done together once you're there. A few quests you pick up here and finish over there
+  are taken along. In our 1-60 play-throughs this cut the trips across the sea from 29-46 to
+  11-30 (about half), with about 1,000 quests handed in on the way to 60.
+- Your race's way: of two versions of a class quest, or two quests you can only do one of,
+  the journey takes the one in your own race's town (an orc shaman's Call of Air in
+  Orgrimmar, not Thunder Bluff), and never sends you to another race's starting area for a
+  class quest (no tauren warrior in the Valley of Trials).
+- Below level 10 you stay on your race's continent.
+- The zone you're in counts the quests that open up as you go: an undead at 12 does
+  Silverpine Forest first instead of leaving for the Barrens.
+- The libraries' book quests (Nar'thalas Almanac and the like) are no longer planned: they
+  start from a book you find and give little XP. One already in your log is still done.
+- Rewards on your route: a step whose quest rewards an upgrade for you (better than what you
+  wear) or a bigger bag says so ("Pick Depleted Ritual Band (Ring, +4 item level)"). A gift
+  icon on the tracker shows when your route has any; click it for Gear for me.
+- Add any quest to your journey: right-click it in Quest chains, Search or the chain diagram
+  (Shift: do it next). Quests on your route are marked ("<> journey"), and their tooltip says
+  how many steps away they are. In Quest rewards, a quest already on your route says
+  "on your route (step N)" and its button becomes "Do next".
+- The tracker has a button for the Journey page (whole route, goals, what's left out), and
+  its pause button looks like pause (it never closes anything).
+- While your journey is on, opening Questweaver shows the Journey page first.
+- Battleground quests in your log (Conflict at Darkspear Islands and the like, which ask for
+  Marks of Honor) no longer become your current step or send you across the map to hand them
+  in: they wait on the Journey page ("hand it in once you have the marks") and the hand-in
+  joins your route once you have them.
+- Your route is planned again once when you update, with these new rules.
+- Mobs at your level: a quest's objectives wait until its mobs are at most a level or two above
+  you (a level 7 isn't sent to level 10 Razormane); you can still pick it up early.
+- The arrow on kill and collect steps: it skips the parts you've done (Raider's Battleaxe 1/1),
+  stays at a camp while the mobs you need are around and moves on to the next camp when it's
+  empty. The green "You're there" check only at an NPC, flight master or trainer.
+- The targets bar shows only the step you're on, without the mobs you've finished.
+- Notes for places the map can't show: "The Aged Envelope is up in the tower of Tiragarde Keep."
+  More can be sent on the Discord.
+- RestedXP or the journey, for each character: with RestedXP Guides installed, you choose how you
+  level (the welcome window asks new characters; Settings, "Level with", any time). With
+  RestedXP's guides, Questweaver shows what your guide is missing (the check, catch-up and zone
+  guides, the reward Guide button) and the journey stays out of the way: no tracker, no
+  + Journey, no right-click "add to your journey". With the journey, the RestedXP buttons and
+  pop-ups stay out of the way. Without RestedXP nothing changes. A character that used the
+  journey keeps it; starting a journey switches to it.
+- The Questweaver Discord and Buy me a coffee links in the window (bottom right), on the Options
+  page and with /qw coffee. Questweaver stays free; the game can't open web pages, so each
+  shows its link ready to copy.
+- Leaving a valley, cave or camp: a quest there that just opened (the one you handed in
+  unlocked it) is picked up first, with what you do for it there.
+- When a plan would come out almost empty, the journey tries other quests, then the other
+  continent, instead of leaving you with nothing.
+- When there are more good quests in a zone than fit in one plan, it takes the best of them
+  (before, a big zone could be skipped for a small one).
+- No "reach level N" twice in a row, and a quest chain waiting for a level waits as a whole
+  (its next quest no longer shows as your step before the first is done).
+- Bringing back a step you skipped no longer leaves it in your route twice.
+- Behind the scenes: every race/class start (18 of them) is now played from 1 to 60 with the
+  real quest XP: all reach 60.
+
+
+5.12.2 - Cities are stops, not questing zones
+- A capital city never leads your plan: its quests join when it's on your way (training,
+  flights, a few errands), the way hand-made guides do it.
+- Quests without an XP figure are valued more cautiously until you've seen their real XP in
+  game (WoW Forever's library book quests looked better than they are).
+- Where to quest counts the XP from killing on the way: a zone you've outgrown gives little.
+- Behind the scenes: the study now follows each race and class's real route through the
+  hand-written guides (44 sections from 1 to 22): our routes hold 61% of what they do per
+  section; starting zones 73-97%, the Barrens 66-82%, Darkshore 52-73%, Westfall 59-66%.
+
+5.12.1 - Real quest XP, learned as you play
+- About a fifth of WoW Forever's quests have no XP figure in the quest data, so the journey
+  guesses theirs from the quest's level. It now remembers the real XP the game shows (in the
+  quest giver's window, and when you hand a quest in) and uses that instead of the guess.
+
+5.12.0 - Neighbouring zones together, group quests left out
+- Zones next to each other at the same level are mixed: when a neighbouring zone is almost as
+  good, the journey takes quests from both and goes between them by distance (Barrens and
+  Stonetalon at 17-22, Darkshore and Ashenvale at 19-21), like a hand-made guide, instead of
+  emptying one zone first.
+- Quests built around an elite you'd need a group for are left out while you level alone (on
+  the Journey page, with the reason), and come back once you're 3 levels above it.
+- A repeatable quest you've picked up is part of your route like any other (it used to be
+  ignored even in your log). Repeatable quests you haven't picked up stay out, with the reason.
+- Behind the scenes: the play-through tests now run on the exact quest data and corrections
+  the game uses (QuestieDB itself, loaded outside the game) and on the real world map.
+  Against hand-written guides for every zone up to level 22: our routes hold 52% of what they
+  do per section, 80% in the same order; starting zones 73-97%.
+
+5.11.1 - Training where the trainer is
+- Fixed: "Train new spells" could come up far from your trainer (up to thousands of yards)
+  when the step at the trainer's camp was done out of order. It now waits for the next step
+  that takes you there.
+- /qw selftest also records WoW Forever's new zones on the world map (Mount Hyjal,
+  Riverglades and others) for the developer's tests.
+- Behind the scenes: the play-through tests now run on the real world map (recorded in game),
+  not an approximation. Against hand-written guides for every zone up to level 22: our routes
+  hold 51% of what they do per section, 80% in the same order.
+
+5.11.0 - WoW Forever's own quests count, and nearby comes first
+- About 40% of quests (most of WoW Forever's new ones: The Great Outdoors, Camping 101, Book
+  Return, the new city quests...) have no XP figure in the quest data, so the journey treated
+  them as worthless and almost never planned them. They now count with the XP typical for
+  their level.
+- Choosing where to quest: a quest above your level counts as slower (15% per level), and a
+  zone on another continent has to be clearly better than one nearby, not just a bit.
+- Skipped steps are always kept, so you can bring one back even much later.
+- /qw selftest also records where every map is in the world (once per game version). This lets
+  the developer's tests route on the real map.
+- Behind the scenes, studied against hand-written guides for all zones up to 22 (on the
+  developer's computer only): our routes now hold half of what a hand-written guide does in
+  each section, playing at the same pace (from 44%), and 81% of what both do is in the same order.
+
+5.10.0 - Routes that read like a hand-made guide
+- The Valley of Trials is done in one go: every valley quest (the cave, Spirit Rock and all)
+  before you leave, out past Ukor once, picking up A Peon's Burden on the way. No more running
+  out to Razor Hill and back.
+- Delivery quests ride along: a quest that's only "bring this to someone" is handed in when the
+  route gets there, not rushed.
+- No Skyborne quests for other races: WoW Forever's new race starts in Thendal Grove, and its
+  shaman quests (a third Call of Earth, Coming of Age, Harmony in Balance, Embracing the
+  Elements) showed up in an orc's journey. Class quests in another race's starting zone stay
+  out below level 10, and quests that share a name and an earlier quest count as versions.
+- Skipping a quest (not just a step) plans the rest of your route again from where you are,
+  since it's your choice; bringing it back puts it where it was.
+- The 12 locked steps are the ones you see: steps waiting for a level or a skipped quest no
+  longer count, so nothing you can see gets reshuffled at a level up.
+- Behind the scenes: a study tool compares our routes with a hand-written guide's quest order
+  (on the developer's computer only; nothing of it ships). Same order now: Undead 95%, Orc /
+  Troll 91%, Tauren 91%, Human 90%, Night Elf 82%, Dwarf / Gnome 77%.
+
+5.9.0 - Skip, go back, and train only when there's something to learn
+- A circle in front of every step in the journey tracker: click it to skip that step. Its
+  tooltip says what skipping does (a quest you haven't picked up is left out, with its later
+  steps; skipped objectives move on to the hand-in; a skipped hand-in keeps the quest in your
+  log but out of the route). Also in the right-click menu: "Skip this step".
+- Going back: for a few seconds after a skip, "Skipped: ... Undo" sits above your step. After
+  that, "+ 5 done" opens the steps you've done and skipped; click a skipped one to bring it
+  back where it was. Quests that need a skipped quest wait, and come back with it.
+- Training knows your spells. The first time you open your class trainer, Questweaver saves
+  what it teaches (shared by your characters of that class) and compares it with your
+  spellbook. "Train" only shows up when a spell at your level is missing, says which ones and
+  what they cost, and is done when nothing you can learn is left (not just by opening the
+  trainer). Before that first visit: every 2 levels, as before.
+- A quest you pick up before the route gets there (A Peon's Burden from Ukor on the road), or
+  whose objectives you finish on the way, is handed in on a visit you already make near its NPC.
+- Below level 10 the journey no longer picks another race's starting zone (a gnome was sent to
+  Teldrassil).
+- The small ">" button in the tracker's header is gone: the circles replace it.
+
+5.8.0 - A journey that knows the ground
+- Your version of a quest only. Some quests exist once per race (the shaman's Call of Earth:
+  an orc version in the Valley of Trials, a tauren one in Mulgore), and Forever's data offers
+  both to every Horde race. The journey now keeps the version that's on your way and leaves
+  the others out, so an orc is no longer sent to Mulgore at level 5.
+- A quest giver who stands in several places (the Minor Manifestation of Earth at Spirit Rock
+  and at Kodo Rock): the journey uses the one near the rest of that quest.
+- Walking distance instead of straight lines. Places you can only reach one way (Spirit Rock
+  up its hidden path, Kolkar Crag) are known with their way in. The journey no longer sends
+  you over a ridge to the next step, finishes what's inside before leaving, and picks up a
+  quest there on the visit you already make. The arrow leads you to the way in (or out) first.
+- Training never cuts in anymore: "Train new spells" comes right after a step at your
+  trainer's camp, not in the middle of a cave with the boss still to beat.
+- Routes planned by older versions are planned again once, with these rules.
+- Behind the scenes: the play-through tests now run 10 characters (orc and tauren shamans
+  added) and also check: nothing in another race's starting zone, no leaving a place with work
+  left inside, training only next to the trainer, and the exact situations reported above.
+
+5.7.4 - Cleaner trails
+- Trails leave out your detours: if you walked somewhere and came back to where you'd been
+  (looking for the way), that part is dropped, so the arrow won't send anyone down the same
+  dead end. Trails you already learned are cleaned once.
+
+5.7.3 - Quest items for hand-in steps
+- Fixed: a quest you finish by using its item and then handing it in (no kill or loot
+  objectives, like the shaman's Call of Earth: drink the Earth Sapta at Spirit Rock) didn't
+  show the item in Targets. Now it does, ready to click. Only items with a "Use:" effect are
+  shown, so letters and packages you just carry stay out.
+
+5.7.2 - The Questweaver Discord
+- There's now a Questweaver Discord for help, bug reports, trails and ideas. /qw discord shows
+  the link ready to copy; there's also a Discord button in the welcome window, in the settings
+  and in the /qw share window.
+
+5.7.1 - New icon
+- A new Questweaver icon for what it has become: three gold quest paths meet at the journey
+  arrow and go on as one route to the star (level 60). In the addon list, chat and titles, and
+  (without its own ring) in the window's portrait, the minimap button and the welcome window.
+
+5.7.0 - Gear for me, and your own goals in the journey
+- Quest rewards opens on the new "Gear for me": quest rewards that are a real upgrade for you,
+  compared with what you wear in that slot (the weaker of your two rings or trinkets), with
+  "+12 over your chest (20)". Only gear your class can use, in the armor type worth wearing at
+  your level (no cloth for a warrior), that you can get, wearable within 3 levels. Bags count
+  too ("+4 slots, your smallest bag has 6"). What you can do now comes first, then the biggest
+  step up.
+- "+ Journey" on every reward: adds that quest, and the quests it needs first, to your journey
+  where it fits your route (after the locked steps). Shift-click: do it next, from where you
+  stand. Your goals are marked "<> ... (goal)" in the tracker and listed on the Journey page
+  (right-click to remove). A goal is done when you hand the quest in.
+- Fixed: item levels and required levels from the game were ignored (only QuestieDB's were
+  used), so many of Forever's new items showed item level 0.
+- Fixed: /qw status didn't show why the quest index couldn't be built.
+- The play-through tests now also add goals (when it fits, and next) and check them.
+
+5.6.0 - Trails, reports and sharing
+- Trails: while the journey is on, Questweaver remembers the way you walk to a step when it's
+  clearly not a straight line (around a cliff, through a gate, into a cave). Next time you head
+  there from that side, the arrow follows your trail ("your trail" under the arrow) instead of
+  pointing through the rock. Stays on your computer; setting "Learn the paths I walk".
+- Report button on the journey tracker (or /qw report): "This step is wrong", "The NPC or
+  object isn't here", "The quest isn't offered", "Path blocked or a long way round", "Something
+  else is off". It notes the step and where you are, right where it happens.
+- /qw share: your reports and trails as plain text to copy into the Questweaver Discord. Only
+  map positions, quest IDs and the kind of problem: no names, no character, no account.
+  Questweaver never sends anything by itself.
+- Shared trails will ship with the addon (Data\Trails.lua), so everyone's arrow knows the way
+  where players have walked.
+- Route check: a quest you're too low for waits (with its later steps) instead of showing as
+  your step, and a quest its quest giver didn't offer leaves the route, with a note in the diary.
+- The play-through tests now also check those two rules, and a quest giver refusing a planned
+  quest. All passed.
+
+5.5.0 - A steady, trustworthy journey
+- The route no longer changes under your feet. The next 12 steps are locked for the automatic
+  planner: when it needs to plan more (running low, a level up, a quest you picked up yourself)
+  it keeps those and plans only what comes after. A whole new route only when you start the
+  journey or press "plan again". Your route also survives /reload, relogging and addon updates.
+- You decide: right-click any step (in the tracker or on the Journey page) for "Do this next",
+  "Do it later" or "Leave it out". Quests it needs first, or that need it, keep their order.
+- Every quest in your quest log is in the route. If you pick one up yourself, it's fitted in
+  after the locked steps; if the journey can't plan it, the Journey page lists it with the reason.
+- Training waits for the level: "Train new spells" only appears once you have the level (no more
+  "train level 4 spells" at level 3), right after the first step that takes you near your class
+  trainer. With no trainer on the way, the tracker shows a reminder instead.
+- Route check on every update: a quest whose earlier quest is neither done nor planned (e.g. you
+  abandoned it) leaves the route, so you're never sent to accept something you can't get.
+  Abandoned quests leave the route completely.
+- A journey diary (what was planned, extended, moved, dropped, and why) is saved for bug
+  reports and included in /qw selftest.
+- Behind the scenes: before every release, simulated play-throughs of 8 starting zones (every
+  race, many classes) play 300 steps each, with level ups, reloads, unplanned and abandoned
+  quests, and check these rules after every step. This release passed all of them.
+
+5.4.0 - Journey: class quests, trainers, a steadier route
+- A /reload or relog keeps your route. Before, the journey planned again from scratch, so the
+  order could change and a quest you were busy with seemed to vanish. It plans again only when
+  you level up, pick up a quest it didn't plan, or press refresh.
+- Quests you started come first: the route finishes what you're on and hands quests in soon,
+  instead of keeping turn-ins for the end. (Example: Thazz'ril's Pick is now turned in right
+  after you loot the pick, not 50 steps later.)
+- Class quests (Simple Parchment and the like, later the class quests for spells, forms,
+  pets...) are always part of your journey when you can do them, anywhere on your continent,
+  with the quests they need first.
+- New "Train new spells" steps: every 2 levels, at your class trainer the route passes, with the
+  trainer as a target. The step is done when you open the trainer (or skip it). Questweaver
+  remembers the level you last trained at.
+- The targets bar hides on steps with nothing to target or use (like picking up the Cactus
+  Apples, which are objects, not mobs).
+
+5.3.1 - Compact targets
+- Targets are small slots now (thin gold edge), in rows of up to 6 that wrap, so a quest with
+  many mobs and things to gather stays compact. Up to 8 targets (the game has 8 raid marks)
+  and 4 quest items.
+- The current step's targets come first and are bright; the next steps' are dimmed, so you
+  see what matters now and what's coming.
+- Names show when you hover a slot. New setting "Show names with the targets" puts them under
+  the slots (or beside them, with "Targets in a column").
+
+5.3.0 - Journey: search the camps
+- Kill and collect steps whose mobs or items are spread over several spots (Lazy Peons, the
+  Cactus Apples, boars...) now have camps: every spot they spawn at, grouped into 2 to 6 camps
+  and put in a loop. The arrow takes you to the nearest camp, then on to the next one each time
+  you get there, round and round until the objective is done. The arrow and the tracker show
+  "camp 2/4". NPCs and single spots still end with the green check mark.
+
+5.2.2
+- /qw selftest says "Self-test running..." and saves its results as it goes, so a run that
+  stops part-way still shows how far it got.
+
+5.2.1
+- The arrow is smaller and on its own (no round plate), gold by default. New setting "Arrow
+  color": Gold, Green ahead / red behind, Green, Orange, Blue or White.
+- Fixed: clicking a target gave a "protected function SetRaidTarget" error and no mark.
+  WoW: Forever only lets the game's own /tm command mark, so the buttons use that now.
+- The game's map pin is only set when you click a step (or turn on the new "Also pin each step
+  on the game's map"). A pin set by an addon can make the game block the map's pins when you
+  open the map during a fight; the arrow (and TomTom) shows the way without that.
+- Journey automation (accept, turn in, flights) stays off unless you turn it on.
+
+5.2.0 - New arrow, new targets, optional automation
+- The arrow is redrawn: a smooth arrow of our own on a dark round plate with a gold ring (like
+  the Questweaver portrait). It turns smoothly, is green ahead, yellow to the side and red
+  behind you, with the distance in gold and who or what is there underneath.
+- Targets are gold-edged slots in the Questweaver style: quest NPCs show the yellow ! or ?
+  (with a star mark in the corner), mobs their raid mark; quest items show their icon, count
+  and cooldown. Hovering lights the slot.
+- New settings (Options > AddOns > Questweaver): arrow size, targets size, targets in a
+  column instead of a row.
+- New, off unless you turn them on: accept journey quests automatically, turn them in
+  automatically (when there's a reward to choose, you choose), and take the planned flight
+  when you open the flight map. Only for quests and flights your journey plans; hold Shift to
+  skip it once.
+- The settings page scrolls when it's taller than the window.
+
+5.1.0 - Journey: arrow and active targets
+- The arrow is its own window now: put it anywhere. It points to your next step (green when
+  you're heading that way, red when it's behind you), shows the distance and who or what is
+  there, and a check mark when you've arrived.
+- New "Active targets": buttons for the NPC you talk to and the mobs you kill for your next
+  steps. Click one to target it and put a raid mark on it (a star on NPCs, skull, cross,
+  circle... on mobs). Quest items you need to use (and carry) get a button too, on the left.
+  These buttons only change out of combat (the game doesn't allow it during combat).
+- Both can be moved anywhere, follow the tracker's lock, and can be turned off in Options >
+  AddOns > Questweaver ("Arrow to the next step", "Active targets and quest items"). "Reset
+  window positions" puts them back too.
+
+5.0.2
+- Settings live in the game's Options > AddOns > Questweaver, like other big addons. The
+  settings button in Questweaver and /qw settings open them right there. The page has a
+  header, an "Open Questweaver" button and a new "Your journey" section (journey on/off, lock
+  the tracker); "Reset window positions" also resets the tracker. /qw status says whether
+  Questweaver is listed there.
+- Fixed a Lua error when talking to quest givers ("secret string value"): WoW: Forever hides
+  some NPC details from addons, and the check for which quests an NPC really offers tripped
+  over that. The same fix covers the opt-in mob tooltip lines and target warnings.
+
+5.0.1 - New journey tracker
+- The step you're on has its own box at the top: who to talk to, what to accept or turn in,
+  and every kill/loot count from your quest log ("0/10 Mottled Boar slain", green when done),
+  with distance and an arrow. Click it for the map, right-click to leave the quest out.
+- Below it, the steps after it in a list you can scroll (mouse wheel or the slim scrollbar).
+  Steps at the same NPC are one step ("Talk to Gornek: accept Cutting Teeth, accept Wayward
+  Weapons").
+- Drag the tracker from anywhere on it, resize it from the bottom-right corner, lock it with
+  the lock button. Size and place are kept per character.
+- The big buttons are gone: small skip, plan again, lock and pause buttons in the corner.
+
+5.0.0 - Your journey (first version)
+- New: Your journey, a personal guide that works without RestedXP. It starts from wherever
+  your character is, at any level: it reads your level, quest log and completed quests, picks
+  the best place to quest right now (XP for the time it takes, travel included, and it prefers
+  to stay where you are), and plans the next quests there: who to talk to, what to kill, where
+  to turn in, when to fly, when you need a level first.
+- A tracker shows the next 10 steps while you play, with the current step's progress ("6/10"),
+  distance and an arrow, and puts a pin on the map. It follows what you do and plans again when
+  you level up, pick up a quest it didn't plan, or run low on steps.
+- Skip (or right-click a step) leaves a quest out; Plan again; Pause. The Journey page (new
+  first icon in the rail) shows the whole plan by zone, the quests left out and why, and the
+  ones you left out (click to put one back).
+- Start it from the welcome window ("Start my journey", now its first card), the Journey page,
+  or /qw journey. /qw journey off pauses it. Your journey is kept per character.
+- Generated from QuestieDB's data, not hand-written. Please report steps that are wrong.
+
+4.4.0
+- New welcome window: opens once when a new level 1 character logs in for the first time,
+  with four places to start (Quest chains, Quest rewards, Zone guide, Your bags). It can be
+  turned off in settings ("Welcome window for new characters") or right in the window, and
+  /qw welcome opens it any time. Existing characters never get it on their own.
+
+4.3.1
+- Quest rewards: new "Necks, rings, trinkets" group (with Neck, Ring, Trinket and Cloak).
+- The Cozy Sleeping Bag shows as the reward of "This Must Be The Place", the end of the
+  scavenger hunt that starts at level 14 (checked against Wowhead's WoW: Forever page).
+- /qw selftest also checks what the game itself can tell about quests (whether the server
+  knows a quest, quest lines), to prepare the next big feature. Wait about 10 seconds before
+  /reload so the server's answers are saved.
+
+4.3.0
+- Guides now fly you in and out of Mount Hyjal and Riverglades. RestedXP doesn't list the
+  flight points of Forever's new zones, so guides said "Travel to Mount Hyjal" instead of
+  flying. Questweaver now uses the flight paths your character knows, picks the flight point
+  nearest to where you're going (Summit of Eternity for Sebelia), and points you to the flight
+  master.
+- The Red Bag chain is now a chain: QuestieDB lists no earlier quests for Red Bag Blues and
+  the quests around it, so it looked like a single quest you could pick up, while Nami doesn't
+  offer it yet. Questweaver now knows the order (Beach Bot > Mechanical Romance > Frosty
+  Favors > Red Bag Blues > Poacher's Den > Bookin' it Back > Rift Away), checked against
+  warcraft.wiki.gg and Wowhead.
+- Quests whose earlier quest is for another class or race now show as locked, with the reason
+  (before, the earlier quest was ignored and the quest looked available).
+- Quest rewards:
+  - New "Can get now" filter (on by default): hides rewards your character can't get: an
+    earlier quest for another class or race, a reputation or profession you can't reach,
+    holiday events, items the game doesn't have, quests with no known quest giver. It's based
+    on QuestieDB, so it can still be wrong for some of Forever's new quests.
+  - Level filters: "Up to my level" and "Next 5 levels". Sort by "Highest item level" or
+    "Lowest level first". Weapons and armor show their item level and required level.
+  - Locked rewards say where the chain starts ("Locked: start the chain with ...").
+  - When QuestieDB lists no earlier quest but one ends at the same quest giver, the reward
+    says "May need ... first".
+- /qw selftest also checks flight paths, the Red Bag chain and the reward filters.
+
+4.2.0
+- New Quest rewards view (gift box in the icon rail): which quests give bags (with their slot
+  count, biggest first), weapons and armor. Filter by type, "Usable by me" and "Hide done".
+  Each reward shows its quest, zone and chain, with Chain and Map buttons, and a Guide button
+  that loads a RestedXP guide for that quest and every quest you need before it.
+- Rewards come from QuestieDB. The rewards of quests in your quest log, and those quest givers
+  show you, are remembered too, to fill gaps for Forever's new quests (QuestieDB doesn't know
+  the Mount Hyjal and Riverglades bags yet).
+- New Forever bags QuestieDB knows without a quest are listed in their own section under Bags,
+  with their slot count.
+- The Hyjal Postal Satchel (18 slots) now shows as the reward of "Top of the Post", the end of
+  Sebelia's mail chain in Mount Hyjal, with its Guide button. The Barkskin Satchel (18 slots)
+  says where it really comes from: the Barkskin Burrow quartermaster. Both checked against
+  Wowhead's WoW: Forever pages, because QuestieDB doesn't have them yet.
+
+4.1.0
+- New look: a gold-edged window with the Questweaver portrait, the Scholomance art behind the
+  zone title, dark rock behind the chains and diagrams, and an icon rail on the right for
+  Chains, Search, Your bags, RestedXP guide and Settings. Background art can be turned off in
+  settings.
+
+4.0.1
+- RestedXP check: also checks "collect" steps. If your guide has you collect items for a
+  quest you don't have (and no later guide gives you), it now says so - e.g. collecting
+  Pupellyverbos Port without "Whiskey Slim's Lost Grog" after skipping Stranglethorn.
+- Zone guides leave out far fewer quests: a detour now counts against the few minutes every
+  quest takes anyway (Mount Hyjal dropped about 24 quests before, which was too many).
+- "Your bags" no longer lists the Hearthstone.
+- Opening a zone now starts with every chain folded (chains you opened earlier no longer stay
+  open and push the rest down). Only the chain of a quest you clicked in the search opens.
+- New /qw selftest: tests the main features on your character and saves the results (and any
+  errors) for bug reports. Type /reload afterwards so they get saved.
+
+4.0.0
+- Quest data now comes from QuestieDB, which is now a required addon (you don't need Questie
+  itself). Questweaver no longer ships its own copy of the data, so QuestieDB's fixes reach you
+  right away. Thanks to the Questie developer who suggested it.
+- New RestedXP zone guides: a button on each zone (or /qw zoneguide) loads a RestedXP guide
+  with every quest in that zone you can still do, in a short route, with level steps where
+  needed. Made for Riverglades and Mount Hyjal. Generated from the data, not hand-written.
+- Quests named "REUSEME" in the data are no longer shown.
+- RestedXP check: when your guide picks up the earlier quest itself but too late, it now says
+  "Turn in X first. Your guide picks it up at step N." instead of offering nothing.
+- Shorter tooltips.
+- Clicking a quest in a zone's list now shows it on the map (same as its Map button), not only
+  in search results.
+- Quests an object only gives once you carry an item (like "Locked Away" at the Dalson farm,
+  which needs a key) now say which item you need and where it drops, in the quest list and in
+  catch-up and zone guide steps. Guide steps say "Click" for objects instead of "Talk to".
+
+3.4.2
+- Catch-up guides take a much shorter route: inside a zone they always go to the nearest
+  thing you can do next (no more running across the zone to hand in one quest and back),
+  and they go to the nearest zone next instead of the one with the most quests. After a
+  flight, the route starts at the flight master.
+
+3.4.1
+- "Your bags" no longer says items like the Tablet of Markri or Tablet of Beth'Amara are safe
+  to delete while a "Delivery to ..." quest still needs them. Items you have to bring to someone
+  are now counted as needed.
+
+3.4.0
+- New "Your bags" list (top of the zone list, or /qw bags): every quest item in your bags,
+  marked "safe to delete", "keep" (with the quest and the RestedXP guide that needs it) or
+  "only if you want that quest". Upcoming RestedXP guides are read ahead, so items for zones
+  RestedXP hasn't opened yet are found too.
+- Optional item tooltip lines with the same answer (off unless you turn them on in settings).
+
+3.3.1
+- Clicking a search result that is not part of a chain no longer looks like it opened a
+  different quest: the zone's other chains are collapsed, the window scrolls to the quest
+  (under "Single quests") and the quest is highlighted.
+
+3.3.0 - first public release
+- Author set to badirca.
+- Developer tools (data export) removed from the release build.
+
+3.2.0
+- The RestedXP check opens again when a new guide loads (you pick one, or RestedXP moves on).
+  Not at login and not when you return from a catch-up guide. Can be turned off in settings.
+
+3.1.x
+- Nothing appears on screen unless you open Questweaver (no floating icon, mob tooltip lines
+  and warnings are opt-in).
+- The RestedXP check window always opens in front of the Questweaver window.
+- Fixed quests being filtered out for Forever's new races.
+- New /qw status diagnostics command.
+
+3.0.0
+- Own quest database: Questie / QuestieDB are no longer needed.
+- Quest search by name or ID, with your status and the quest's chain.
+- Learns which quests quest givers really offer.
+- Own availability check (reputation, professions, max level, removed quests).
+- Own minimap button when no other addon provides one.
+
+2.x
+- RestedXP guide check, full guide plan and generated catch-up guides with flights and
+  travel steps; catch-up guides stop where your zone guide takes over.
+- Chain diagrams, settings page, Questweaver name and icon.
+
+1.0.0
+- Quest chains per zone with progress and quest giver locations.
