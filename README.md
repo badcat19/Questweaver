@@ -68,6 +68,10 @@ Click **Report** on the journey tracker where it happens, type `/qw share` and p
 - **RestedXP:** the RestedXP features read RestedXP's internal guide data, which isn't an official interface, so a RestedXP update can break them until Questweaver is updated. Questweaver never copies, changes or shares RestedXP's guides.
 - Questweaver never deletes items. "Safe to delete" only means no quest in our data needs it.
 
+## Support
+
+Questweaver is free, and every feature stays free. If it saves you time and you'd like to say thanks, you can [buy me a coffee](https://buymeacoffee.com/gr55nh0rn). Thank you!
+
 ## License and credits
 
 Questweaver is free software under the GNU GPL v3 (see `LICENSE.txt`).

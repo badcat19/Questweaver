@@ -8,6 +8,8 @@
 ## Dependencies: QuestieDB
 ## OptionalDeps: TomTom, RXPGuides, Questie
 ## SavedVariables: QuestweaverDB
+## X-Curse-Project-ID: 1833538
+## X-Wago-ID: 96EXovNg
 
 Data\Hidden.lua
 Data\Trails.lua
