@@ -469,7 +469,7 @@ Questweaver changelog
   (under "Single quests") and the quest is highlighted.
 
 3.3.0 - first public release
-- Author set to badirca.
+- Author set to gr55nh0rn.
 - Developer tools (data export) removed from the release build.
 
 3.2.0

@@ -1,5 +1,5 @@
 Questweaver 4.2.0 - World of Warcraft: Forever
-by badirca
+by gr55nh0rn
 ================================================================
 
 What it does
@@ -94,4 +94,4 @@ many others) for the data, and for the advice to use QuestieDB directly.
 A few quest rewards QuestieDB doesn't have yet (e.g. the Hyjal Postal Satchel) were checked against
 Wowhead's WoW: Forever pages and are listed in Rewards.lua until QuestieDB has them.
 Questweaver is not affiliated with or endorsed by the Questie project or RestedXP.
-Questweaver was written by badirca with the help of an AI assistant (Claude).
+Questweaver was written by gr55nh0rn with the help of an AI assistant (Claude).

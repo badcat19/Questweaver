@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: |TInterface\AddOns\Questweaver\Media\icon:16:16|t Questweaver
 ## Notes: A personal journey guide from any level, quest chains per zone as a diagram, your progress, where to pick up what you missed, quest search, which quest items you still need, RestedXP catch-up guides and zone guides. Quest data from QuestieDB.
-## Author: badirca
+## Author: gr55nh0rn
 ## Version: 5.13.0
 ## Category: Quests
 ## IconTexture: Interface\AddOns\Questweaver\Media\icon
