@@ -715,10 +715,14 @@ function Journey.ScanTrainer()
     if not (GetNumTrainerServices and GetTrainerServiceInfo) then return false end
     local filters = {}
     local canFilter = GetTrainerServiceTypeFilter and SetTrainerServiceTypeFilter
+    -- the game wants true/false here (GitHub issue #1: "Missing on/off parameter" with 1)
+    local function SetFilter(f, on)
+        if not pcall(SetTrainerServiceTypeFilter, f, on) then pcall(SetTrainerServiceTypeFilter, f, on and 1 or 0) end
+    end
     if canFilter then
         for _, f in ipairs({ "available", "unavailable", "used" }) do
             filters[f] = GetTrainerServiceTypeFilter(f)
-            SetTrainerServiceTypeFilter(f, 1)
+            SetFilter(f, true)
         end
     end
     local spells, n = {}, 0
@@ -733,7 +737,7 @@ function Journey.ScanTrainer()
         end
     end
     if canFilter then
-        for f, v in pairs(filters) do SetTrainerServiceTypeFilter(f, (v and v ~= 0) and 1 or 0) end
+        for f, v in pairs(filters) do SetFilter(f, (v and v ~= 0) and true or false) end
     end
     if n == 0 then return false end
     QuestweaverDB.trainerSpells = QuestweaverDB.trainerSpells or {}
@@ -2857,7 +2861,15 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
         return
     end
     -- a class trainer (not a profession trainer): learn its list; without one, opening it counts
+    -- a pet trainer's list (Bite, Growl) isn't your class spells
     local classTrainer = (event == "TRAINER_SHOW" or event == "TRAINER_CLOSED") and not (IsTradeskillTrainer and IsTradeskillTrainer())
+    if classTrainer then
+        local ok, sub = pcall(function()
+            local npc = QCB.NpcIdOf and QCB.NpcIdOf("npc")
+            return npc and QCB.get(ns.DB.Npc, "subName", npc)
+        end)
+        if ok and type(sub) == "string" and sub:lower():find("pet trainer") then classTrainer = false end
+    end
     if event == "TRAINER_SHOW" and classTrainer then
         local scanned = Journey.ScanTrainer()
         if not scanned and not Journey.SpellsToLearn(UnitLevel("player")) then State().trainedLevel = UnitLevel("player") end

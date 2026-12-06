@@ -1,5 +1,10 @@
 Questweaver changelog
 
+5.14.1 - Pet trainer fix
+- Fixed: a Lua error at a hunter's pet trainer ("Missing on/off parameter in
+  SetTrainerServiceTypeFilter"). A pet trainer's list is no longer read as your class spells,
+  so it can't add training steps that never finish. Thanks for the report on GitHub!
+
 5.14.0 - Level 60, whole chains, rewards you want
 - Endgame page: dungeon keys, attunements and Tier 0 / 0.5, each with what's done and what's
   next. At 60 the journey asks "What do you want to do?" instead of planning more levelling.
