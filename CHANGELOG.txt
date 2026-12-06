@@ -1,5 +1,50 @@
 Questweaver changelog
 
+5.14.0 - Level 60, whole chains, rewards you want
+- Endgame page: dungeon keys, attunements and Tier 0 / 0.5, each with what's done and what's
+  next. At 60 the journey asks "What do you want to do?" instead of planning more levelling.
+  A finished attunement shows Done even while its raid is closed (Onyxia); finished endgame
+  goals leave the journey by themselves. Tier 0 pieces you handed in for Tier 0.5 show
+  "handed in", not "to farm".
+- Quest chains into your journey: an "Add to journey" button on an open chain, and a
+  right-click on a chain or quest opens a small menu: this quest, the whole chain, or "Get
+  <item>" for its gear rewards. No Shift needed. Before, a right-click added only the clicked
+  quest (Krastinov alone, not the chain up to Kirtonos). Every quest of the chains you add
+  shows as a step, and several chains share one route.
+- A goal you add is planned from where you stand: Of Lost Honor in the Eastern Plaguelands no
+  longer waits for a trip to Scholomance.
+- Flying into a zone, the route starts at the flight master where you land: Talo Thornhoof in
+  Camp Mojache before Falrin Treeshaper in Dire Maul.
+- Someone inside a dungeon: "Talk to Falrin Treeshaper inside Dire Maul", and the arrow says
+  "(Dire Maul entrance)". Inside a dungeon the arrow hides (it showed the zone's name).
+- Quest rewards: Slot and Stat filters as icon buttons (several at once; stats read from the
+  item's tooltip, healing and spell power included, best matches first). Tick "Want" on the
+  rewards you're after and "Make my journey" plans them all in one route. Fixed: rewards from
+  a dungeon quest (the Stratholme ring, the Scholomance off-hand) were dropped as "dungeon
+  quest" while chat said "Added".
+- Journey page: "Start over" (asks first), "Remove" on every goal, dungeons you added listed
+  under Your goals, "Gear from quest rewards" in the chooser. "Quest here next" / "Quest in a
+  zone" choose a zone at any time; "< Back" in the main window.
+- Continents from level 20: when the plan here would soon make you grind, the other
+  continent is planned too and taken if it keeps you questing (not back within 2 levels). In
+  our 18 test journeys to 60: levels to grind 234 -> 190, 4.6% more quests. Fixed ping-pong
+  between continents; training never sends you away.
+- A quest giver that "didn't offer" a quest no longer drops it when the NPC greets you with
+  gossip first, or when the quest is on the way to your goal. Note for Magistrate Marduke:
+  equip the Spectral Essence to see him.
+- Battleground quests stay out of the journey; group steps are marked (Emberstrife).
+- One guide at a time: Options "Level with" Journey hides RestedXP's windows; RestedXP pauses
+  the journey and brings them back.
+- EllesmereUI look: with EllesmereUI installed, Questweaver's windows use its style (Options >
+  Look; Forever for the game's own look). Uses EllesmereUI's own skinning functions.
+- Fixed: Blizzard's action bars and character frame could be "tainted by Questweaver" (Lua
+  error sound with BugSack).
+- Fixed: "Couldn't plan the rest of your journey: DB.lua:431" and the Quest rewards page
+  breaking with it.
+- /qw selftest records every endgame chain for reports.
+- README.md replaces README.txt; the zip is now Questweaver-<version>-forever.zip (WowUp);
+  CurseForge and Wago IDs in the TOC.
+
 5.13.0 - The whole way to 60: one continent at a time, your race's quests
 - One continent at a time, like a hand-made guide: the journey stays on yours while it still
   has enough to do at your level, then takes you across to the one with the most. Quests over
@@ -60,7 +105,6 @@ Questweaver changelog
 - Bringing back a step you skipped no longer leaves it in your route twice.
 - Behind the scenes: every race/class start (18 of them) is now played from 1 to 60 with the
   real quest XP: all reach 60.
-
 
 5.12.2 - Cities are stops, not questing zones
 - A capital city never leads your plan: its quests join when it's on your way (training,

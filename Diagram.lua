@@ -152,7 +152,7 @@ local function CreateNode(canvas)
     n:SetScript("OnLeave", function() GameTooltip:Hide() end)
     n:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
-            if QCB.AddToJourney then QCB.AddToJourney(self.questId) end
+            if QCB.ShowQuestMenu then QCB.ShowQuestMenu(self.questId) end
         elseif IsShiftKeyDown() then
             if QCB.ShowWowhead then QCB.ShowWowhead(self.questId) end
         elseif button == "LeftButton" then

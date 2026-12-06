@@ -44,6 +44,11 @@ local XP_TO_LEVEL = {
 -- Quest XP is only part of what you earn while questing (mobs you kill on the way). Used only
 -- to estimate your level along the route; real levels are checked in game by RestedXP.
 local KILL_XP_FACTOR = 1.4
+-- A dungeon run's kills, as a share of a level at your level: only for the estimate of your level
+-- along the route (a cautious figure; the journey plans again with your real level after the run)
+local DUNGEON_KILL_LEVELS = 0.3
+-- how much nearer the steps a chosen dungeon run waits for look to the route (they come sooner)
+local RUN_PULL = tonumber(os and os.getenv and os.getenv("QW_RUNPULL") or "") or 0.1
 -- Dropping quests that aren't worth the trip. Every quest costs time anyway: QUEST_SECONDS with
 -- objectives, QUICK_QUEST_SECONDS for talk/deliver quests. A detour adds detour / speed seconds.
 -- A quest is dropped when its XP per second, detour included, falls below half of what a typical
@@ -279,6 +284,34 @@ local function Medoid(points)
     return best
 end
 
+-- Set by ZoneGuide.PlanSteps for the journey: quest ids of the dungeons you chose to do
+-- ({ [questId] = dungeonId }). Those dungeon quests are planned like any other (pick them up on
+-- the way, run the dungeon with a group, hand them in after); every other dungeon quest is left
+-- out, as before.
+local DUNGEON_OK
+-- Dungeons an endgame chain needs: more than one run allowed ([areaId] = true), each run its own
+-- visit (the Seal of Ascension: gems in Lower Blackrock Spire, Emberstrife outside, back to Vaelan)
+local MULTI_RUN
+local GROUP_OK -- quests of your endgame goals: elites in them are fine (you go with a group)
+local MAX_RUNS = 6
+
+-- An NPC or object (from a list) that stands only inside a dungeon (the data has no map spot
+-- for it): { kind, id, name, zone = the dungeon's area } or nil
+local function GiverInDungeon(list, kind)
+    local entity = kind == "npc" and Lib().Npc or Lib().Object
+    for _, id in ipairs(type(list) == "table" and list or {}) do
+        local spawns = get(entity, "spawns", id)
+        if type(spawns) == "table" then
+            for z in pairs(spawns) do
+                if QCB.DungeonId(z) then
+                    return { kind = kind, id = id, name = get(entity, "name", id) or ("#" .. id), zone = z }
+                end
+            end
+        end
+    end
+    return nil
+end
+
 -- An NPC or object (from a list) standing in the zone
 local function GiverIn(list, kind, zoneId)
     for _, id in ipairs(type(list) == "table" and list or {}) do
@@ -335,6 +368,16 @@ local function StartInfo(qid, zoneId, anywhere)
         local pts = SpawnPoints("npc", drops, zoneId, {})
         SpawnPoints("object", objDrops, zoneId, pts)
         local m = Medoid(pts)
+        if not m then
+            -- drops only inside a dungeon or raid (the Head of Nefarian): only with that dungeon
+            local inside = GiverInDungeon(drops, "npc") or GiverInDungeon(objDrops, "object")
+            if inside then
+                if not (DUNGEON_OK and DUNGEON_OK[qid]) then
+                    return nil, ("starts with %s, which drops inside %s"):format(ItemName(itemId), QCB.ZoneName(inside.zone) or "a dungeon")
+                end
+                return { kind = "item", item = itemId, name = ItemName(itemId), mobs = { inside.name }, zone = inside.zone }
+            end
+        end
         local mobs, seen = {}, {}
         for _, n in ipairs(drops) do
             local name = get(Lib().Npc, "name", n)
@@ -346,6 +389,10 @@ local function StartInfo(qid, zoneId, anywhere)
     local away = GiverAnywhere(sb[1], "npc") or GiverAnywhere(sb[2], "object")
     if away and anywhere then return WithPos(away) end
     if away then return nil, ("starts outside this zone (%s)"):format(QCB.ZoneName(ZoneOf(away.zone))) end
+    if DUNGEON_OK and DUNGEON_OK[qid] then
+        local inside = GiverInDungeon(sb[1], "npc") or GiverInDungeon(sb[2], "object")
+        if inside then return inside end
+    end
     return nil, "the data doesn't say who gives this quest"
 end
 
@@ -357,6 +404,10 @@ local function EndInfo(qid, zoneId, anywhere)
     local away = GiverAnywhere(fb[1], "npc") or GiverAnywhere(fb[2], "object")
     if away and anywhere then return WithPos(away) end
     if away then return nil, ("turned in outside this zone (%s)"):format(QCB.ZoneName(ZoneOf(away.zone))) end
+    if DUNGEON_OK and DUNGEON_OK[qid] then
+        local inside = GiverInDungeon(fb[1], "npc") or GiverInDungeon(fb[2], "object")
+        if inside then return inside end
+    end
     return nil, "the data doesn't say where to turn it in"
 end
 
@@ -408,11 +459,31 @@ local function ObjectiveInfo(qid, zoneId, anywhere)
             end
         end
     end
-    local outside = false
+    local outside, split = false, false
     if #pts == 0 and (#npcs + #objs) > 0 then
         local elsewhere = SpawnPoints("npc", npcs, nil, {})
         SpawnPoints("object", objs, nil, elsewhere)
         if anywhere then
+            -- one quest, sources on both continents and none of them has all (My Little Friends:
+            -- tarantulas in Stranglethorn, weevils in Arathi, flesh pickers in Desolace): no one
+            -- place to send you, and the boat both ways for it
+            local conts, needs = {}, {}
+            for _, p in ipairs(elsewhere) do
+                local k = p.need or p.name or "?"
+                needs[k] = true
+                if p.pos and p.pos.cont then
+                    conts[p.pos.cont] = conts[p.pos.cont] or {}
+                    conts[p.pos.cont][k] = true
+                end
+            end
+            local nCont, covered = 0, false
+            for _, has in pairs(conts) do
+                nCont = nCont + 1
+                local all = true
+                for k in pairs(needs) do if not has[k] then all = false end end
+                if all then covered = true end
+            end
+            if nCont > 1 and not covered then split = true end
             -- chain guides: the objectives may be in another zone; use the zone most of them are in
             local count, best = {}, nil
             for _, p in ipairs(elsewhere) do
@@ -423,6 +494,22 @@ local function ObjectiveInfo(qid, zoneId, anywhere)
             for _, p in ipairs(elsewhere) do if ZoneOf(p.zone) == best then table.insert(pts, p) end end
         else
             outside = #elsewhere > 0
+        end
+    end
+
+    -- how many of the sources stand inside each dungeon, and how many outside (the Unadorned Seal
+    -- drops in Lower Blackrock Spire, and from one quartermaster in the mountain outside)
+    local insideOf, nOutside = {}, 0
+    for _, set in ipairs({ { npcs, lib.Npc }, { objs, lib.Object } }) do
+        for _, e in ipairs(set[1]) do
+            local spawns = get(set[2], "spawns", e.id)
+            local inD, out = nil, false
+            for z in pairs(type(spawns) == "table" and spawns or {}) do
+                local d = QCB.DungeonId(z)
+                if d then inD = d else out = true end
+            end
+            if inD then insideOf[inD] = (insideOf[inD] or 0) + 1 end
+            if out and not inD then nOutside = nOutside + 1 end
         end
     end
 
@@ -441,7 +528,8 @@ local function ObjectiveInfo(qid, zoneId, anywhere)
     local text = get(lib.Quest, "objectivesText", qid)
     text = type(text) == "table" and text[1] or nil
     return { loc = Medoid(pts), points = pts, count = count, mobs = mobs, things = things, useItems = useItems,
-             text = text, outside = outside, trigger = type(trigger) == "table" and trigger[1] or nil }
+             text = text, outside = outside, split = split, trigger = type(trigger) == "table" and trigger[1] or nil,
+             insideOf = insideOf, nOutside = nOutside }
 end
 
 ----------------------------------------------------------------------------------------------
@@ -453,6 +541,20 @@ end
 -- { done = {}, accepted = {}, ready = {} } quest ids those steps will have handled
 local ASSUME
 local function Done(id) return QCB.IsCompleted(id) or (ASSUME ~= nil and ASSUME.done[id] == true) end
+
+-- A place inside a dungeon has no spot on the world map: use the dungeon's entrance (that's
+-- where you go). Marks the place with the dungeon's name.
+local function AtEntrance(loc, dungeonId)
+    local d = dungeonId or (loc and loc.zone and QCB.DungeonId(loc.zone))
+    local list = d and QCB.DungeonEntrance(d)
+    local e = type(list) == "table" and list[1]
+    if not (type(e) == "table" and e[1] and e[2] and e[3]) then return loc end
+    local out = { zone = e[1], x = e[2], y = e[3], name = (loc and loc.name) or QCB.DungeonName(d),
+                  kind = loc and loc.kind, id = loc and loc.id, dungeon = d }
+    out.pos = Catchup().WorldPos(out)
+    return out.pos and out or loc
+end
+ZoneGuide.AtEntrance = AtEntrance
 
 -- The level of the mobs a quest sends you to (the highest of those you kill or loot from),
 -- or nil when it has none. Its objectives wait until those mobs are at most MOB_ABOVE levels
@@ -518,10 +620,13 @@ ZoneGuide.MobNeed = MobNeed
 -- A battleground quest: it asks for Marks of Honor (Warsong Gulch, Arathi Basin, Alterac
 -- Valley, WoW Forever's Darkspear Islands...), which only the battleground gives
 local bgCache = {}
+-- Warsong Gulch, Arathi Basin, Alterac Valley, Darkspear Islands (WoW: Forever)
+local BG_ZONES = { [3277] = true, [3358] = true, [2597] = true, [16606] = true }
 local function BattlegroundQuest(id)
     if bgCache[id] ~= nil then return bgCache[id] end
     local obj = get(Lib().Quest, "objectives", id)
-    local yes = false
+    -- quests of a battleground itself (The Battle for Darkspear Islands!: "win in Darkspear Islands")
+    local yes = BG_ZONES[get(Lib().Quest, "zoneOrSort", id) or 0] == true
     for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do
         local name = type(it) == "table" and get(Lib().Item, "name", it[1])
         if type(name) == "string" and name:find("Mark of Honor", 1, true) then yes = true end
@@ -535,9 +640,10 @@ ZoneGuide.BattlegroundQuest = BattlegroundQuest
 -- name of that elite, or nil. Fine once you're 3 levels above it. Hand-written guides leave these
 -- out when you level alone, and so do we (it shows on the Journey page with the reason).
 local ELITE_RANKS = { [1] = true, [2] = true, [3] = true } -- elite, rare elite, boss
+-- Quests whose elite the data doesn't link (the item comes from an object): quest -> NPC.
+-- Seal of Ascension part 2: the seal is forged after you beat Emberstrife (elite, 61) down.
+local ELITE_FIX = { [4743] = 10321 }
 local function EliteFor(id, level)
-    local obj = get(Lib().Quest, "objectives", id)
-    if type(obj) ~= "table" then return nil end
     local function elite(npc)
         local rank = npc and get(Lib().Npc, "rank", npc)
         if rank and ELITE_RANKS[rank] and level < (get(Lib().Npc, "maxLevel", npc) or 0) + 3 then
@@ -545,6 +651,9 @@ local function EliteFor(id, level)
         end
         return nil
     end
+    if ELITE_FIX[id] then return elite(ELITE_FIX[id]) end
+    local obj = get(Lib().Quest, "objectives", id)
+    if type(obj) ~= "table" then return nil end
     -- something to kill that's elite
     for _, c in ipairs(type(obj[1]) == "table" and obj[1] or {}) do
         local name = type(c) == "table" and elite(c[1])
@@ -783,16 +892,19 @@ local function Collect(zoneId, onlyIds)
                     -- already past it / no longer offered: not a problem, just not needed
                 elseif not ok then
                     exclude(id, why or "not available to you")
-                elseif Catchup().InDungeon(id) then
+                elseif not (DUNGEON_OK and DUNGEON_OK[id]) and Catchup().InDungeon(id) then
                     exclude(id, "dungeon quest")
                 elseif st ~= ST.READY and BattlegroundQuest(id) then
                     -- the marks come from the battleground, not from anywhere on the route: the
                     -- hand-in joins your journey once you have them
                     exclude(id, "battleground quest: hand it in once you have the marks")
-                elseif not onQuest and EliteFor(id, level) then
+                elseif not onQuest and not (DUNGEON_OK and DUNGEON_OK[id]) and not (GROUP_OK and GROUP_OK[id]) and EliteFor(id, level) then
                     exclude(id, ("needs a group: %s is elite"):format(EliteFor(id, level)))
                 else
                     local c = { id = id, q = q, onQuest = onQuest, ready = (st == ST.READY) }
+                    -- elites, in a dungeon's quests you chose to do with a group, or in a quest you have (Emberstrife
+                    -- for the Seal of Ascension): the step says "Group"
+                    if ((DUNGEON_OK and DUNGEON_OK[id]) or (GROUP_OK and GROUP_OK[id]) or onQuest) and EliteFor(id, level) then c.elite = true end
                     local reason
                     if not onQuest then c.start, reason = StartInfo(id, qz, chain) end
                     if not reason then c.finish, reason = EndInfo(id, qz, chain) end
@@ -804,7 +916,31 @@ local function Collect(zoneId, onlyIds)
                     end
                     if not reason then
                         c.obj = ObjectiveInfo(id, qz, chain)
-                        if c.obj.outside then reason = "its objectives are outside " .. zoneName end
+                        if c.obj.outside then reason = "its objectives are outside " .. zoneName
+                        elseif c.obj.split and not c.ready and not (GROUP_OK and GROUP_OK[id]) and not (DUNGEON_OK and DUNGEON_OK[id]) then
+                            reason = "its objectives are on both continents" -- (a goal you chose: still yours)
+                        end
+                    end
+                    -- a dungeon you chose: what happens inside it happens at its entrance
+                    local dId = not reason and DUNGEON_OK and DUNGEON_OK[id]
+                    if dId then
+                        c.dungeon = dId
+                        if c.start and not c.start.pos then c.start = AtEntrance(c.start, (c.start.zone and QCB.DungeonId(c.start.zone)) or dId) end
+                        if c.finish and not c.finish.pos then c.finish = AtEntrance(c.finish, (c.finish.zone and QCB.DungeonId(c.finish.zone)) or dId) end
+                        if c.obj.count > 0 and not c.obj.loc then
+                            c.obj.loc = AtEntrance(nil, dId)
+                            c.obj.dungeon = dId
+                        end
+                        local nIn = c.obj.insideOf and c.obj.insideOf[dId] or 0
+                        if c.obj.count > 0 and c.obj.loc and ((c.obj.loc.zone and QCB.DungeonId(c.obj.loc.zone) == dId)
+                            or nIn > (c.obj.nOutside or 0)) then
+                            c.obj.loc = AtEntrance(nil, dId)
+                            c.obj.dungeon = dId
+                        end
+                        if (c.start and not c.start.pos) or (c.finish and not c.finish.pos)
+                            or (c.obj.count > 0 and not (c.obj.loc and c.obj.loc.pos)) then
+                            reason = "the data has no entrance for this dungeon"
+                        end
                     end
                     if reason then
                         exclude(id, reason)
@@ -820,6 +956,70 @@ local function Collect(zoneId, onlyIds)
     end
 
     DropOtherVersions(cand, exclude)
+
+    -- A chosen dungeon is one run. Every quest has to fit "before, inside, after": a quest that
+    -- needs something done outside after you were inside, then inside again (Allegiance to the
+    -- Old Gods: the Damp Note drops in Blackfathom Deeps, you take it to Zoram'gar, then go back
+    -- in) would need a second run: left out.
+    if DUNGEON_OK then
+        local ds = {}
+        for _, c in pairs(cand) do
+            for _, d in ipairs({ c.start and c.start.dungeon or 0, c.obj.dungeon or 0, c.finish and c.finish.dungeon or 0 }) do
+                if d ~= 0 then ds[d] = true end
+            end
+        end
+        local drop = {}
+        for d in pairs(ds) do
+            local phase = {} -- 0 before the run, 1 inside, 2 after; false: needs a second run
+            local function P(id, depth)
+                if phase[id] ~= nil then return phase[id] end
+                local c = cand[id]
+                if not c or depth > 40 then return 0 end
+                phase[id] = 0
+                local cur, ok = 0, true
+                local function after(p)
+                    local pp = P(p, depth + 1)
+                    if pp == false then ok = false elseif pp > cur then cur = pp end
+                end
+                if not c.onQuest then
+                    for _, p in ipairs(c.q.preGroup or {}) do after(p) end
+                    local anyDone = false
+                    for _, p in ipairs(c.q.preSingle or {}) do if Done(p) then anyDone = true end end
+                    if not anyDone then
+                        for _, p in ipairs(c.q.preSingle or {}) do if cand[p] then after(p); break end end
+                    end
+                end
+                -- 0 before, 1 inside run 1, 2 after it, 3 inside run 2, ... (more than one run
+                -- only where MULTI_RUN allows it)
+                local maxPhase = (MULTI_RUN and MULTI_RUN[d]) and (2 * MAX_RUNS - 1) or 1
+                c.runIdx = c.runIdx or {}
+                c.runIdx[d] = {}
+                local function part(kind, inside)
+                    if inside then
+                        if cur % 2 == 0 then cur = cur + 1 end
+                        if cur > maxPhase then ok = false end
+                        c.runIdx[d][kind] = (cur + 1) / 2
+                    elseif cur % 2 == 1 then
+                        cur = cur + 1
+                    end
+                end
+                if not c.onQuest then part("A", c.start and c.start.dungeon == d) end
+                if c.obj.count > 0 and not c.ready then part("C", c.obj.dungeon == d) end
+                part("T", c.finish and c.finish.dungeon == d)
+                phase[id] = ok and cur or false
+                return phase[id]
+            end
+            local ids = {}
+            for id in pairs(cand) do table.insert(ids, id) end
+            table.sort(ids)
+            for _, id in ipairs(ids) do if P(id, 0) == false then drop[id] = drop[id] or d end end
+        end
+        for id, d in pairs(drop) do
+            cand[id] = nil
+            exclude(id, ((MULTI_RUN and MULTI_RUN[d]) and "comes in a later run into " or "needs a second run into ")
+                .. (QCB.DungeonName(d) or "the dungeon"))
+        end
+    end
 
     -- Exclusive quests: keep the one that leads to more quests
     local function dependents(id)
@@ -916,7 +1116,7 @@ end
 local KIND_RANK = { A = 1, T = 2, C = 3 }
 
 local function MakeTasks(cand, acceptOnly)
-    local tasks = {}
+    local tasks, runs = {}, {}
     for id, c in pairs(cand) do
         local g = { id = id, c = c }
         if not c.onQuest then
@@ -940,7 +1140,27 @@ local function MakeTasks(cand, acceptOnly)
         c.group = g
         end
     end
-    -- Order rules: preds[t] = tasks that must come before t
+    -- A dungeon you chose: one run for everything inside it (picking up, objectives, handing
+    -- in), after what it needs outside; ZoneGuide.PlanSteps writes the steps, all at the entrance
+    local partOf = {}
+    for _, t in ipairs(tasks) do
+        local c = t.group.c
+        local d = (t.kind == "A" and c.start and c.start.dungeon) or (t.kind == "T" and c.finish and c.finish.dungeon)
+            or (t.kind == "C" and not t.run and c.obj.dungeon)
+        if d then
+            local k = c.runIdx and c.runIdx[d] and c.runIdx[d][t.kind] or 1
+            local run = runs[d .. ":" .. k]
+            if not run then
+                run = { id = t.id, kind = "C", loc = t.loc, pos = t.pos, group = t.group, run = true, quests = {}, runNo = k }
+                runs[d .. ":" .. k] = run
+            end
+            run.parts = run.parts or {}
+            table.insert(run.parts, t)
+            if t.id < run.id then run.id, run.group = t.id, t.group end
+            if t.kind == "C" then table.insert(run.quests, t.id) end
+            partOf[t] = run
+        end
+    end
     for _, t in ipairs(tasks) do t.preds = {} end
     for id, c in pairs(cand) do
         local g = c.group
@@ -971,6 +1191,48 @@ local function MakeTasks(cand, acceptOnly)
                 if bc.q.breadcrumbFor == id and bid ~= id then table.insert(g.A.preds, bc.group.T) end
             end
         end
+    end
+    if next(partOf) then
+        -- the run takes the parts' places: outside tasks wait for the run, the run waits for
+        -- what its parts wait for outside; the parts keep their own order inside the run
+        local out, inRun = {}, {}
+        for _, run in pairs(runs) do
+            if run.parts then
+                for _, p in ipairs(run.parts) do inRun[p] = run end
+            end
+        end
+        for _, run in pairs(runs) do
+            local seen = {}
+            if not run.preds then run.preds = {} end
+            for _, p in ipairs(run.preds) do seen[p] = true end
+            for _, part in ipairs(run.parts or {}) do
+                for _, p in ipairs(part.preds) do
+                    local m = inRun[p] or p
+                    if m ~= run and not seen[m] then seen[m] = true; table.insert(run.preds, m) end
+                end
+            end
+        end
+        local placedRun = {}
+        for _, t in ipairs(tasks) do
+            local run = inRun[t]
+            if run then
+                if not placedRun[run] then placedRun[run] = true; table.insert(out, run) end
+            else
+                if not t.run then
+                    local seen, np = {}, {}
+                    for _, p in ipairs(t.preds) do
+                        local m = inRun[p] or p
+                        if m ~= t and not seen[m] then seen[m] = true; table.insert(np, m) end
+                    end
+                    t.preds = np
+                end
+                if not (t.run and placedRun[t]) then
+                    if t.run then placedRun[t] = true end
+                    table.insert(out, t)
+                end
+            end
+        end
+        tasks = out
     end
     for _, t in ipairs(tasks) do
         t.succs = t.succs or {}
@@ -1020,13 +1282,27 @@ end
 -- journey: a route you follow as you go, so finishing what you started matters more than the
 -- shortest total walk. A turn-in gets cheaper the longer it has been waiting, objectives of a
 -- quest you already have beat accepting new ones far away.
-local function Greedy(tasks, startPos, journey)
+local function Greedy(tasks, startPos, journey, startZone)
     local done, seq = {}, {}
     local sim = NewSim()
     local cur = startPos
+    -- the zone you're in (journey): going to another zone by air, you start there from the
+    -- flight master, not from where you took off (flying into Camp Mojache, Talo Thornhoof next
+    -- to the flight master came after Falrin in Dire Maul, nearer to Orgrimmar on the map)
+    local curZone = journey and startZone or nil
+    local landed
     local remaining = #tasks
     local maxLog, open = LogLimits()
     local readySince = {}
+    -- what a dungeon run you chose waits for (its pickups and the quests before them): sooner,
+    -- so the run comes while the dungeon is your level
+    local forRun = {}
+    local function mark(t)
+        for _, p in ipairs(t.preds or {}) do
+            if not forRun[p] then forRun[p] = true; mark(p) end
+        end
+    end
+    for _, t in ipairs(tasks) do if t.run then mark(t) end end
     while remaining > 0 do
         local best, bestCost, gated, overLog, overCost
         -- in a pocket (a crag, a hilltop, a cave): what's in there comes first, you don't walk
@@ -1056,14 +1332,21 @@ local function Greedy(tasks, startPos, journey)
                                 -- along until you get there anyway; no rushing off to hand it in
                             elseif t.kind == "T" then
                                 d = d * 0.6 / (1 + 0.25 * waited)
+                            elseif t.run then
+                                -- a dungeon run with everything picked up: soon, while its
+                                -- quests are still your level (cheaper the longer it waits)
+                                d = d * 0.5 / (1 + 0.5 * waited)
                             elseif t.kind == "C" then
                                 d = d * (t.group.c.onQuest and 0.6 or 0.8)
                             end
                         end
+                        -- (not at 60: you can't outlevel it, so nearby quests come first; Of Lost Honor
+                        -- next to you waited for a trip to Scholomance)
+                        if journey and forRun[t] and d < 1e6 and sim.level < 60 then d = d * RUN_PULL end
                         if here and t.pos and d < 1e6 and Inside(here, t.pos) then d = d * 0.05 end
                         -- mobs above you: later in the route, the further above the later
                         -- (starting-zone mobs, level 6 and below, count two lower: the valley in one go)
-                        local mob = t.kind == "C" and MobLevel(t.id)
+                        local mob = t.kind == "C" and not t.run and MobLevel(t.id)
                         local over = mob and (mob - sim.level - (mob <= 6 and 2 or 0)) or 0
                         if over > 0 then d = d + MOB_COST * over end
                         local cost = d + KIND_RANK[t.kind]
@@ -1078,7 +1361,13 @@ local function Greedy(tasks, startPos, journey)
             end
         end
         if not best and not gated then best = overLog end
-        if not best then
+        local tz = best and curZone and best.loc and best.loc.zone and ZoneOf(best.loc.zone)
+        local fly = tz and tz ~= curZone and not QCB.IsDungeon(tz) and not landed
+            and Catchup().FlightRoute(curZone, tz, cur, best.pos)
+        if fly and fly.to and fly.to.pos then
+            -- choose again from where the flight lands
+            cur, curZone, landed = fly.to.pos, tz, true
+        elseif not best then
             if not gated then break end -- shouldn't happen: every rule points backwards
             sim.level, sim.xp = gated, 0 -- the guide will ask you to reach that level here
         else
@@ -1087,6 +1376,8 @@ local function Greedy(tasks, startPos, journey)
             remaining = remaining - 1
             table.insert(seq, best)
             if best.pos then cur = best.pos end
+            if curZone and tz then curZone = tz end
+            landed = nil
             if best.kind == "T" then AddXP(sim, QuestXPAt(best.id, sim.level) * KILL_XP_FACTOR) end
         end
     end
@@ -1455,7 +1746,12 @@ function ZoneGuide.Build(zoneId, nextGuide, chainIds, guideName)
             local placed = {}
             for _, t in ipairs(seq) do placed[t] = true end
             local broken = {}
-            for _, t in ipairs(tasks) do if not placed[t] then broken[t.group] = true end end
+            for _, t in ipairs(tasks) do
+            if not placed[t] then
+                broken[t.group] = true
+                for _, p in ipairs(t.parts or {}) do broken[p.group] = true end
+            end
+        end
             local out = {}
             for _, t in ipairs(seq) do if not broken[t.group] then table.insert(out, t) end end
             seq = out
@@ -1694,20 +1990,31 @@ end
 function ZoneGuide.PlanSteps(ids, opts)
     opts = opts or {}
     ASSUME = opts.assume
+    DUNGEON_OK = opts.dungeons
+    MULTI_RUN = opts.multiRun or (opts.dungeons and QCB.Journey and QCB.Journey.MultiRunSet and QCB.Journey.MultiRunSet())
+    GROUP_OK = opts.groupOk or (QCB.Journey and QCB.Journey.EndgameQuestSet and QCB.Journey.EndgameQuestSet())
     local startPos = opts.startPos or Catchup().PlayerWorldPos()
     ORIGIN = startPos
     local ok, cand, excluded = pcall(Collect, nil, ids)
     ORIGIN = nil
+    DUNGEON_OK = nil
+    MULTI_RUN = nil
+    GROUP_OK = nil
     if not ok then ASSUME = nil; error(cand) end
     local tasks = MakeTasks(cand, opts.acceptOnly)
     ASSUME = nil
     if #tasks == 0 then return {}, excluded, cand end
-    local seq = Greedy(tasks, startPos, true)
+    local seq = Greedy(tasks, startPos, true, opts.startZone or QCB.PlayerZone())
     if #seq < #tasks then
         -- circular prerequisites in the data: leave those quests out
         local placed, broken = {}, {}
         for _, t in ipairs(seq) do placed[t] = true end
-        for _, t in ipairs(tasks) do if not placed[t] then broken[t.group] = true end end
+        for _, t in ipairs(tasks) do
+            if not placed[t] then
+                broken[t.group] = true
+                for _, p in ipairs(t.parts or {}) do broken[p.group] = true end
+            end
+        end
         local out = {}
         for _, t in ipairs(seq) do if not broken[t.group] then table.insert(out, t) end end
         seq = out
@@ -1717,10 +2024,51 @@ function ZoneGuide.PlanSteps(ids, opts)
         end
     end
     -- (no distance-only reshuffle here: it would push turn-ins to the end again)
+    -- a dungeon run: one objectives step per quest, together
+    local flat = {}
+    for _, t in ipairs(seq) do
+        if t.run and t.parts then
+            -- inside the run: its parts in an order that keeps each one after what it needs
+            local left, placed = {}, {}
+            for _, p in ipairs(t.parts) do if cand[p.id] then table.insert(left, p) end end
+            local order = { A = 1, C = 2, T = 3 }
+            table.sort(left, function(a, b)
+                if a.id ~= b.id then return a.id < b.id end
+                return order[a.kind] < order[b.kind]
+            end)
+            local inThis = {}
+            for _, p in ipairs(left) do inThis[p] = true end
+            while #left > 0 do
+                local pick
+                for k, p in ipairs(left) do
+                    local ready = true
+                    for _, q in ipairs(p.preds) do
+                        if inThis[q] and not placed[q] then ready = false; break end
+                    end
+                    if ready then pick = k; break end
+                end
+                pick = pick or 1
+                local p = table.remove(left, pick)
+                placed[p] = true
+                table.insert(flat, p)
+            end
+        elseif t.run then
+            table.sort(t.quests)
+            for _, q in ipairs(t.quests) do
+                if cand[q] then
+                    table.insert(flat, { id = q, kind = "C", loc = t.loc, pos = t.pos, group = cand[q].group })
+                end
+            end
+        else
+            table.insert(flat, t)
+        end
+    end
+    seq = flat
 
     local C = Catchup()
     local steps = {}
     local sim = NewSim()
+    local seenDungeon = {}
     local curZone, curPos = opts.startZone or QCB.PlayerZone(), startPos
     for _, t in ipairs(seq) do
         local c = t.group.c
@@ -1747,15 +2095,27 @@ function ZoneGuide.PlanSteps(ids, opts)
             sim.level, sim.xp = c.q.req, 0
         end
         -- mobs clearly too strong for you yet: the step waits in the tracker until you get there
-        local need = t.kind == "C" and MobNeed(t.id) or 0
+        -- (not in a dungeon: you go with a group)
+        local need = t.kind == "C" and not c.obj.dungeon and MobNeed(t.id) or 0
         local s = { quest = t.id, place = Place(loc), who = loc and loc.name, zone = tz or c.q.zone }
+        if loc and loc.dungeon then s.dungeon = loc.dungeon end
+        if t.kind == "C" and c.elite and not c.obj.dungeon then s.group, s.needLevel = true, 0 end -- with a group: no waiting for your level
+        if t.kind == "C" and c.obj.dungeon then
+            s.dungeon, s.group = c.obj.dungeon, true
+            s.needLevel = 0 -- elites inside: you go with a group, the step doesn't wait for your level
+            -- the dungeon's mobs: about DUNGEON_KILL_LEVELS of a level, once per dungeon
+            if not seenDungeon[c.obj.dungeon] then
+                seenDungeon[c.obj.dungeon] = true
+                AddXP(sim, (XP_TO_LEVEL[sim.level] or 0) * sim.cal * DUNGEON_KILL_LEVELS)
+            end
+        end
         if t.kind == "A" then
             s.kind = "accept"
             if loc and loc.kind == "item" then s.fromItem = loc.name; s.mobs = loc.mobs end
             if loc and loc.kind == "object" then s.object = true end
         elseif t.kind == "C" then
             s.kind = "objectives"
-            if need > 0 then s.needLevel = need end
+            if need > 0 and not s.group then s.needLevel = need end
             local o = c.obj
             s.mobs, s.things, s.useItems, s.text, s.trigger = o.mobs, o.things, o.useItems, o.text, o.trigger
             s.camps = Camps(o.points)

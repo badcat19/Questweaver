@@ -99,13 +99,22 @@ local OPTIONS = {
     { key = "backgroundArt", label = "Background art in the window",
       tip = "Game art behind the title and parchment behind the lists. Off: plain dark.",
       onChange = function() if QCB.UpdateWindowArt then QCB.UpdateWindowArt() end end },
+    -- only listed when EllesmereUI is loaded (Skin.lua)
+    { key = "look", choice = true, label = "Look",
+      when = function() return QCB.Skin and QCB.Skin.Available() end,
+      tip = "Forever: the game's own look. EllesmereUI: Questweaver's windows in EllesmereUI's style. Going back to Forever needs a reload.",
+      get = function() return QCB.Skin.Look() end,
+      set = function(v) QCB.Skin.SetLook(v) end,
+      choices = function() return { { key = "forever", name = "Forever" }, { key = "eui", name = "EllesmereUI" } } end },
 }
 
 local function BuildControls(parent, topOffset)
     local controls = {}
     local y = topOffset or -16
     for _, opt in ipairs(OPTIONS) do
-        if opt.header then
+        if opt.when and not opt.when() then
+            -- not for this setup
+        elseif opt.header then
             y = y - 8
             local h = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
             h:SetPoint("TOPLEFT", 16, y)
@@ -145,6 +154,8 @@ local function BuildControls(parent, topOffset)
                 i = ((i - 1 + d) % #list) + 1
                 if opt.set then opt.set(list[i].key) else QCB.db[opt.key] = list[i].key end
                 holder.Refresh()
+                -- a choice can change other options (Level with puts the journey on or off)
+                for _, r in ipairs(QCB.settingsRefresh or {}) do pcall(r) end
                 if opt.onChange then opt.onChange() end
             end
             prev:SetScript("OnClick", function() change(-1) end)
@@ -277,6 +288,8 @@ local function BuildControls(parent, topOffset)
         value:SetText(tostring(QCB.db.guideLookahead))
     end
     parent:HookScript("OnShow", RefreshAll)
+    QCB.settingsRefresh = QCB.settingsRefresh or {}
+    table.insert(QCB.settingsRefresh, RefreshAll)
     return -y
 end
 
@@ -322,6 +335,7 @@ local version = (C_AddOns and C_AddOns.GetAddOnMetadata and C_AddOns.GetAddOnMet
     or (GetAddOnMetadata and GetAddOnMetadata(ADDON, "Version")) or ""
 
 local canvas = CreateFrame("Frame")
+Settings_.canvas = canvas -- for the EllesmereUI look (Skin.lua)
 canvas.name = "Questweaver"
 canvas:SetSize(600, 700)
 local ct = canvas:CreateFontString(nil, "OVERLAY", "GameFontHighlightHuge")

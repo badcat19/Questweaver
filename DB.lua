@@ -205,6 +205,30 @@ function DB.IsDungeon(areaId)
     return areaId ~= nil and (dungeons[areaId] ~= nil or altToDungeon[areaId] ~= nil)
 end
 
+-- The dungeon's main area id (its other areas, like Gnomeregan's 133, map to it), or nil
+function DB.DungeonId(areaId)
+    if areaId == nil then return nil end
+    if dungeons[areaId] then return areaId end
+    return altToDungeon[areaId]
+end
+
+-- Every area id of a dungeon with this one's name (Dire Maul: East, North and West)
+function DB.DungeonGroup(areaId)
+    local name = DB.DungeonName(areaId)
+    local out = {}
+    if not name then return out end
+    for id, d in pairs(dungeons) do
+        if type(d) == "table" and d[1] == name then table.insert(out, id) end
+    end
+    return out
+end
+
+-- The dungeon's name from the data, or nil
+function DB.DungeonName(areaId)
+    local d = dungeons[areaId] or dungeons[altToDungeon[areaId] or -1]
+    return d and type(d[1]) == "string" and d[1] or nil
+end
+
 -- List of {zone, x, y} entrances, or nil
 function DB.DungeonEntrance(areaId)
     local d = dungeons[areaId] or dungeons[altToDungeon[areaId] or -1]
@@ -401,8 +425,10 @@ function DB.CanTake(id)
     end
 
     -- What we saw ourselves at the quest giver
+    -- (not for a quest on the way to a goal you chose: the giver may only have been hidden, like
+    -- Magistrate Marduke, a ghost you see with the Spectral Essence on)
     local seen = NotOffered() and NotOffered()[id]
-    if seen and (seen.level or 0) >= UnitLevel("player") then
+    if seen and (seen.level or 0) >= UnitLevel("player") and not (ns.QCB and ns.QCB.GoalNeeds and ns.QCB.GoalNeeds(id)) then
         return false, ("%s didn't offer it when you visited"):format(seen.npc or "The quest giver")
     end
 

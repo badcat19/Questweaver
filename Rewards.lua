@@ -133,7 +133,7 @@ end
 local facts = {}
 local function Facts(itemId)
     local f = facts[itemId]
-    if f then return f end
+    if f and (f.inGame or not ItemInstant(itemId)) then return f end -- not known yet: ask again
     f = {}
     local classId, subId, equipLoc, icon = ItemInstant(itemId)
     f.classId = classId or get(ns.DB.Item, "class", itemId)
@@ -305,6 +305,124 @@ local function TypeText(f, itemId)
     return "Other"
 end
 
+----------------------------------------------------------------------------------------------
+-- Slots and stats for the filter chips (several can be on at once)
+----------------------------------------------------------------------------------------------
+
+-- Slot chips, in the order shown: key, label, the equip locations it covers
+Rewards.SLOT_CHIPS = {
+    { "head", "Head", { "INVTYPE_HEAD" } }, { "neck", "Neck", { "INVTYPE_NECK" } },
+    { "shoulder", "Shoulders", { "INVTYPE_SHOULDER" } }, { "back", "Back", { "INVTYPE_CLOAK" } },
+    { "chest", "Chest", { "INVTYPE_CHEST", "INVTYPE_ROBE" } }, { "wrist", "Wrists", { "INVTYPE_WRIST" } },
+    { "hands", "Hands", { "INVTYPE_HAND" } }, { "waist", "Waist", { "INVTYPE_WAIST" } },
+    { "legs", "Legs", { "INVTYPE_LEGS" } }, { "feet", "Feet", { "INVTYPE_FEET" } },
+    { "ring", "Ring", { "INVTYPE_FINGER" } }, { "trinket", "Trinket", { "INVTYPE_TRINKET" } },
+    { "onehand", "One-hand", { "INVTYPE_WEAPON", "INVTYPE_WEAPONMAINHAND" } },
+    { "twohand", "Two-hand", { "INVTYPE_2HWEAPON" } },
+    { "offhand", "Off-hand", { "INVTYPE_HOLDABLE", "INVTYPE_WEAPONOFFHAND" } },
+    { "shield", "Shield", { "INVTYPE_SHIELD" } },
+    { "ranged", "Ranged", { "INVTYPE_RANGED", "INVTYPE_RANGEDRIGHT", "INVTYPE_THROWN", "INVTYPE_RELIC" } },
+}
+local SLOT_OF = {}
+for _, c in ipairs(Rewards.SLOT_CHIPS) do for _, loc in ipairs(c[3]) do SLOT_OF[loc] = c[1] end end
+function Rewards.SlotOf(itemId) local f = Facts(itemId); return f.equipLoc and SLOT_OF[f.equipLoc] end
+
+-- Stat chips: key, label, short name for the row ("+12 Int")
+Rewards.STAT_CHIPS = {
+    { "sta", "Stamina", "Sta" }, { "str", "Strength", "Str" }, { "agi", "Agility", "Agi" },
+    { "int", "Intellect", "Int" }, { "spi", "Spirit", "Spi" }, { "heal", "Healing", "healing" },
+    { "spell", "Spell damage", "spell damage" }, { "mp5", "Mana regen", "mana per 5 sec" },
+    { "ap", "Attack power", "attack power" }, { "hit", "Hit", "% hit" }, { "crit", "Crit", "% crit" },
+    { "def", "Defense", "defense" }, { "armor", "Armor", "armor" },
+}
+
+-- Read from the item's tooltip (the game's own text): base stats and the "Equip:" lines.
+-- English text for the Equip lines; base stats also from GetItemStats where the game has it.
+local BASE = { stamina = "sta", strength = "str", agility = "agi", intellect = "int", spirit = "spi" }
+local EQUIP = {
+    { "damage and healing done by magical spells and effects by up to (%d+)", { "spell", "heal" } },
+    { "healing done by .- by up to (%d+)", { "heal" } },
+    { "damage done by .-spells .- by up to (%d+)", { "spell" } },
+    { "(%d+) mana per 5 sec", { "mp5" } },
+    { "attack power by (%d+)", { "ap" } },
+    { "%+(%d+) attack power", { "ap" } },
+    { "chance to hit by (%d+)%%", { "hit" } },
+    { "critical strike by (%d+)%%", { "crit" } },
+    { "defense by (%d+)", { "def" } },
+    { "%+(%d+) defense", { "def" } },
+}
+local scanTip
+local function TooltipLines(itemId)
+    local lines = {}
+    if C_TooltipInfo and C_TooltipInfo.GetItemByID then
+        local ok, data = pcall(C_TooltipInfo.GetItemByID, itemId)
+        for _, line in ipairs(ok and data and data.lines or {}) do
+            if line.leftText then table.insert(lines, line.leftText) end
+        end
+        return lines
+    end
+    if not scanTip then
+        scanTip = CreateFrame("GameTooltip", "QuestweaverScanTip", nil, "GameTooltipTemplate")
+        scanTip:SetOwner(WorldFrame, "ANCHOR_NONE")
+    end
+    scanTip:ClearLines()
+    scanTip:SetItemByID(itemId)
+    for i = 1, scanTip:NumLines() do
+        local fs = _G["QuestweaverScanTipTextLeft" .. i]
+        local t = fs and fs:GetText()
+        if t then table.insert(lines, t) end
+    end
+    return lines
+end
+
+local statCache = {}
+-- { sta = 10, int = 12, heal = 33, ... } (only stats it has), or nil while the game hasn't loaded it
+function Rewards.Stats(itemId)
+    local c = statCache[itemId]
+    if c then return c end
+    local gi = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    local name, link = gi and gi(itemId)
+    if not name then
+        if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemId) end
+        return nil
+    end
+    local st = {}
+    local lines = TooltipLines(itemId)
+    if #lines == 0 then return nil end
+    for _, t in ipairs(lines) do
+        local l = t:lower()
+        local n, word = l:match("^%+(%d+) (%a+)$")
+        if n and BASE[word] then st[BASE[word]] = (st[BASE[word]] or 0) + tonumber(n) end
+        local a = l:match("^(%d+) armor$")
+        if a then st.armor = tonumber(a) end
+        if l:find("^equip:") or l:find("^%+%d+ ") then
+            for _, p in ipairs(EQUIP) do
+                local v = l:match(p[1])
+                if v then
+                    for _, k in ipairs(p[2]) do st[k] = math.max(st[k] or 0, tonumber(v)) end
+                    break
+                end
+            end
+        end
+    end
+    statCache[itemId] = st
+    return st
+end
+
+-- "+12 Int, +33 healing" for the chosen stats (or all it has when none chosen)
+function Rewards.StatText(st, chosen)
+    if not st then return nil end
+    local parts = {}
+    for _, c in ipairs(Rewards.STAT_CHIPS) do
+        local v = st[c[1]]
+        if v and c[1] ~= "armor" and (not chosen or not next(chosen) or chosen[c[1]]) then
+            if c[3]:sub(1, 1) == "%" then table.insert(parts, ("+%d%s"):format(v, c[3]))
+            else table.insert(parts, ("+%d %s"):format(v, c[3])) end
+        end
+    end
+    return #parts > 0 and table.concat(parts, ", ") or nil
+end
+
 local function Usable(f)
     local _, classFile = UnitClass("player")
     local can = CAN[classFile or ""]
@@ -430,6 +548,22 @@ function Rewards.BestFor(qid)
     return best or nil
 end
 
+-- Gear (weapons, armor, jewelry, bags) the given quests reward that you can use:
+-- { itemId, questId, icon } in quest order, for the quest right-click menu
+function Rewards.GearOf(qids)
+    local out = {}
+    if not Rewards.Build() then return out end
+    for _, qid in ipairs(qids or {}) do
+        for _, e in ipairs(byQuest[qid] or {}) do
+            local f = Facts(e.itemId)
+            if Kind(f) ~= "other" and Usable(f) and f.inGame then
+                table.insert(out, { itemId = e.itemId, questId = qid, icon = f.icon })
+            end
+        end
+    end
+    return out
+end
+
 -- A short line for a reward: "Ring: +8 item level" / "14 Slot Bag: +4 slots"
 function Rewards.GainText(b)
     if not b then return nil end
@@ -440,6 +574,8 @@ end
 -- filter = { kind = "upgrades"|"all"|"bag"|"weapon"|"armor"|"jewelry"|"other", sub = subclass or nil, usable = bool,
 --   hideDone = bool, canGet = bool (hide what this character can't get), level = "any"|"now"|"soon",
 --   sort = "best"|"level" }
+--   slots = { [slotKey] = true } (any of them), stats = { [statKey] = true } (has at least one;
+--   more of them first)
 -- "now": items you can equip at your level; "soon": items for your next 5 levels.
 -- Returns the matching rewards (sorted), which weapon/armor subclasses are present, and how
 -- many were hidden because you can't get them.
@@ -448,6 +584,9 @@ function Rewards.List(filter)
     local out, subs, cantGet = {}, {}, 0
     local myLevel = UnitLevel("player") or 1
     local upgrades = filter.kind == "upgrades"
+    local slots = filter.slots and next(filter.slots) and filter.slots
+    local stats = filter.stats and next(filter.stats) and filter.stats
+    local loading = 0
     for _, e in ipairs(entries) do
         local f = Facts(e.itemId)
         local kind = Kind(f)
@@ -456,6 +595,8 @@ function Rewards.List(filter)
         local okUse = (not filter.usable and not upgrades) or Usable(f)
         local okKind = filter.kind == "all" or filter.kind == kind
             or (upgrades and (kind == "bag" or kind == "weapon" or kind == "armor" or kind == "jewelry"))
+        if slots and not (f.equipLoc and slots[SLOT_OF[f.equipLoc] or ""]) then okKind = false end
+        if stats and not (kind == "weapon" or kind == "armor" or kind == "jewelry") then okKind = false end
         if okKind and okUse and not ((filter.hideDone or upgrades) and done) then
             local can, why = true, nil
             if not done then can, why = Rewards.CanGet(e.itemId, e.questId) end
@@ -475,8 +616,21 @@ function Rewards.List(filter)
                 cantGet = cantGet + 1
             elseif okLevel then
                 local sub = SubOf(f, kind)
-                if (kind == "weapon" or kind == "armor" or kind == "jewelry") and sub then subs[sub] = true end
-                if not filter.sub or sub == filter.sub then
+                local subKey = sub and (kind .. ":" .. tostring(sub))
+                if (kind == "weapon" or kind == "armor" or kind == "jewelry") and sub then subs[subKey] = true end
+                local st, statHits, statSum
+                if stats then
+                    st = Rewards.Stats(e.itemId)
+                    statHits, statSum = 0, 0
+                    if st then
+                        for k in pairs(stats) do
+                            if st[k] then statHits = statHits + 1; statSum = statSum + st[k] end
+                        end
+                    else
+                        loading = loading + 1
+                    end
+                end
+                if (not filter.sub or subKey == filter.sub) and (not stats or (statHits or 0) > 0) then
                     local first, firstId = FirstStep(e.questId, status)
                     table.insert(out, {
                         itemId = e.itemId, questId = e.questId, source = e.source,
@@ -487,6 +641,7 @@ function Rewards.List(filter)
                         zone = q and q.zone, chainText = ChainText(e.questId),
                         canGet = can, why = why, firstStep = first, firstId = firstId,
                         gain = gain, slotName = slotName, have = have,
+                        stats = st, statHits = statHits, statSum = statSum,
                     })
                 end
             end
@@ -496,6 +651,11 @@ function Rewards.List(filter)
     table.sort(out, function(a, b)
         if a.done ~= b.done then return not a.done end
         if a.canGet ~= b.canGet then return a.canGet end
+        if stats then
+            -- more of the stats you chose first, then more of them
+            if (a.statHits or 0) ~= (b.statHits or 0) then return (a.statHits or 0) > (b.statHits or 0) end
+            if (a.statSum or 0) ~= (b.statSum or 0) then return (a.statSum or 0) > (b.statSum or 0) end
+        end
         if upgrades then
             -- what you can do now first, then the biggest step up
             local an, bn = a.reqLevel <= myLevel, b.reqLevel <= myLevel
@@ -511,7 +671,7 @@ function Rewards.List(filter)
         if a.level ~= b.level then return a.level < b.level end
         return a.itemId < b.itemId
     end)
-    return out, subs, cantGet
+    return out, subs, cantGet, loading
 end
 
 -- Bags QuestieDB knows but without saying where they come from (no quest, vendor or mob):

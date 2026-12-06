@@ -27,13 +27,24 @@ local STAY_BONUS = 1.35    -- keep questing where you are unless elsewhere is cl
 local CAPITALS = { [1519] = true, [1537] = true, [1657] = true, [1637] = true, [1638] = true, [1497] = true }
 local MIX_SHARE = 0.6      -- a neighbouring zone this close to the best one is mixed in
 -- another continent counts for this share of its score: you stay on your continent until the
--- other one is clearly better (hand-made guides cross about ten times from 1 to 60). The
--- offline tests can try other values (QW_AWAY).
+-- other one is clearly better (the hand-made Forever guides cross 16-19 times from 1 to 60; the
+-- 1-60 test runs cross 10-24 times). The offline tests can try other values (QW_AWAY).
 -- One continent at a time: you stay on yours while it still has this many quests for your
 -- level (cities not counted); then the journey crosses to the one with the most.
 local STAY_WORK = 20
 local MAX_ACCEPT_ONLY = 4  -- quests picked up for the other continent in one plan
 local AWAY_FACTOR = (os and os.getenv and tonumber(os.getenv("QW_AWAY") or "")) or 0.6
+-- From level 20 (when the hand-made guides start switching every few levels): a plan that makes
+-- you grind within GRIND_SOON steps is compared with one on the other continent (a night elf
+-- hunter stayed in Kalimdor 40-60 and ground 18 levels while the Plaguelands waited).
+-- CROSS_RATIO (cross whenever the other side has that many times more work) was tried at 1.5:
+-- 3 points less agreement with RestedXP's guides and no less grinding, so it is off.
+local CROSS_RATIO = (os and os.getenv and tonumber(os.getenv("QW_CROSSRATIO") or "")) or nil
+local CROSS_FROM = (os and os.getenv and tonumber(os.getenv("QW_CROSSFROM") or "")) or 20
+local GRIND_SOON = (os and os.getenv and tonumber(os.getenv("QW_GRINDSOON") or "")) or 30
+if GRIND_SOON == 0 then GRIND_SOON = nil end
+local FLIP_WAIT = (os and os.getenv and tonumber(os.getenv("QW_FLIPWAIT") or "")) or 2 -- levels before it may send you back
+local NO_BEHIND = os and os.getenv and os.getenv("QW_NOBEHIND") -- (offline tests only)
 local REPLAN_COOLDOWN = 15 -- seconds between automatic replans
 
 ----------------------------------------------------------------------------------------------
@@ -142,8 +153,9 @@ end
 
 -- The quests the next plan is made of. Returns ids, chosen zones, and the zone scores.
 -- avoid: quests to leave out (a plan made of them came out empty); flip: go to the other
--- continent (this one has nothing left that can be planned)
-function Journey.Pick(avoid, flip)
+-- continent (this one has nothing left that can be planned); fromPos/fromZone: where the steps
+-- kept before this part leave you (Extend), instead of where you stand
+function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
     local level = UnitLevel("player")
     local green = GetQuestGreenRange and GetQuestGreenRange() or 8
     local skipped = State().skipped
@@ -260,6 +272,14 @@ function Journey.Pick(avoid, flip)
     end
     local C = QCB.Catchup
     local here, herePos = QCB.PlayerZone(), C.PlayerWorldPos()
+    if fromZone and (fromPos or fromZone ~= here) then
+        here = fromZone
+        herePos = fromPos or C.WorldPos({ zone = fromZone, x = 50, y = 50 })
+        -- (the kept steps end with a boat: you'll be in that zone, on the other continent)
+        if herePos and ContOf(fromZone) and herePos.cont ~= ContOf(fromZone) then
+            herePos = C.WorldPos({ zone = QCB.ParentZone(fromZone) or fromZone, x = 50, y = 50 })
+        end
+    end
     local speed = level >= 40 and 10 or 7
     -- below level 10 you don't go to another race's starting zone (a gnome to Teldrassil):
     -- unless you're there already or have quests from there
@@ -301,6 +321,32 @@ function Journey.Pick(avoid, flip)
       end
     end
     table.sort(list, function(a, b) return a.score > b.score end)
+    local fullList = list -- (every zone, for "Quest in a zone")
+    -- Zones you chose ("Quest here next"): they lead, in your order, while they have quests for
+    -- you (one with nothing left drops out). At the top level nothing is picked for you: only what
+    -- you chose (zones, dungeons, endgame goals, your log if you asked).
+    local st = State()
+    local focusList
+    if st.focus and #st.focus > 0 then
+        local byZone = {}
+        for _, z in ipairs(list) do byZone[z.zone] = z end
+        local keep = {}
+        focusList = {}
+        for _, zid in ipairs(st.focus) do
+            if byZone[zid] then
+                table.insert(focusList, byZone[zid]); table.insert(keep, zid)
+            elseif avoid == nil and not peek then
+                Journey.Diary("zone done", QCB.ZoneName(zid) or tostring(zid))
+            else
+                table.insert(keep, zid)
+            end
+        end
+        if avoid == nil and not peek then st.focus = keep end
+        if #focusList == 0 then focusList = nil end
+    end
+    if Journey.Manual() and not focusList then
+        return {}, {}, list, fullList
+    end
     -- Which continent this plan is on (like a hand-made guide: Kalimdor for a stretch, then the
     -- Eastern Kingdoms): yours while it has enough to do at your level, else the one with most.
     local work = {}
@@ -339,8 +385,27 @@ function Journey.Pick(avoid, flip)
                 goCont, best = c, w
             end
         end
+    elseif CROSS_RATIO and level >= CROSS_FROM then
+        local best = hereWork * CROSS_RATIO
+        for c, w in pairs(work) do
+            if c ~= goCont and w >= best then goCont, best = c, w end
+        end
     end
-    if goCont then
+    if os and os.getenv and os.getenv("QW_WORKLOG") and not peek then
+        local out, elite = {}, {}
+        for _, z in ipairs(list) do
+            if z.cont and not z.city then
+                for _, id in ipairs(z.ids) do
+                    if pool[id] == ST.AVAILABLE and QCB.ZoneGuide.EliteFor(id, level) then elite[z.cont] = (elite[z.cont] or 0) + 1 end
+                end
+            end
+        end
+        for c, w in pairs(work) do out[#out + 1] = ("%s=%.1f(elite %d)"):format(tostring(c), w, elite[c] or 0) end
+        print(("  WORK L%d here %s go %s: %s"):format(level, tostring(herePos and herePos.cont), tostring(goCont), table.concat(out, " ")))
+    end
+    if focusList then
+        list = focusList -- (yours: any continent, in your order)
+    elseif goCont then
         local only = {}
         for _, z in ipairs(list) do
             if z.cont == nil or z.cont == goCont then table.insert(only, z) end
@@ -348,7 +413,7 @@ function Journey.Pick(avoid, flip)
         if #only > 0 then list = only end
     end
     -- cities never lead: the best non-city zone first, a city can follow as the mixed-in one
-    for i, z in ipairs(list) do
+    for i, z in ipairs(focusList and {} or list) do
         if not z.city then
             if i > 1 then table.remove(list, i); table.insert(list, 1, z) end
             break
@@ -361,7 +426,7 @@ function Journey.Pick(avoid, flip)
     local mix = list[2] and list[1] and list[2].cont == list[1].cont and list[2].score >= MIX_SHARE * list[1].score
     local ids, chosen, n = {}, {}, 0
     for i, z in ipairs(list) do
-        local keepGoing = mix and i == 2
+        local keepGoing = (mix and i == 2) or focusList ~= nil
         if n >= TARGET_QUESTS and #chosen > 0 and not keepGoing then break end
         if n >= MAX_QUESTS then break end -- a zone that doesn't fully fit gives its best quests
         local cap = (mix and i == 1) and math.floor(MAX_QUESTS * 0.65) or MAX_QUESTS
@@ -373,6 +438,8 @@ function Journey.Pick(avoid, flip)
         end
     end
 
+    -- (at the top level only the zones you chose: no pick-ups or class quests on the side)
+    if Journey.Manual() then return ids, chosen, list, fullList end
     -- a few quests for the other continent you can pick up on this one
     local extra = 0
     for id in pairs(overSea) do
@@ -410,8 +477,65 @@ function Journey.Pick(avoid, flip)
             end
         end
     end
-    return ids, chosen, list
+    return ids, chosen, list, fullList
 end
+
+-- At the top level the journey plans only what you choose
+function Journey.Manual()
+    local max = (GetMaxPlayerLevel and GetMaxPlayerLevel()) or 60
+    return (UnitLevel("player") or 1) >= max
+end
+
+-- Zones you chose to quest in next, in order
+function Journey.FocusZones() return State().focus or {} end
+function Journey.IsFocusZone(z)
+    for _, f in ipairs(State().focus or {}) do if f == z then return true end end
+    return false
+end
+
+-- "Quest here next": the zone goes first (before other zones you chose) and the route is planned
+-- again from where you are
+function Journey.QuestHere(z)
+    if not z then return end
+    local st = State()
+    st.focus = st.focus or {}
+    for i = #st.focus, 1, -1 do if st.focus[i] == z then table.remove(st.focus, i) end end
+    table.insert(st.focus, 1, z)
+    Journey.Diary("zone chosen", QCB.ZoneName(z) or tostring(z))
+    if Journey.IsActive() then Journey.Replan("zone: " .. (QCB.ZoneName(z) or tostring(z))) else Journey.Start() end
+end
+
+function Journey.StopZone(z)
+    local st = State()
+    for i = #(st.focus or {}), 1, -1 do if st.focus[i] == z then table.remove(st.focus, i) end end
+    Journey.Diary("zone taken out", QCB.ZoneName(z) or tostring(z))
+    if Journey.IsActive() then Journey.Replan("zone out: " .. (QCB.ZoneName(z) or tostring(z))) end
+end
+
+-- At the top level: the quests in your log go in only when you ask
+function Journey.UsesLog() return not Journey.Manual() or State().useLog == true end
+function Journey.SetUseLog(on)
+    State().useLog = on and true or nil
+    Journey.Diary("quest log", on and "in" or "out")
+    if Journey.IsActive() then Journey.Replan(on and "your quest log" or "quest log out") end
+end
+
+-- Zones with quests for you now, best first (for "Quest in a zone"); kept a few seconds
+local choicesCache, choicesAt, choicesLevel
+function Journey.ZoneChoices()
+    local level = UnitLevel("player")
+    if choicesCache and choicesLevel == level and GetTime() - choicesAt < 20 then return choicesCache end
+    local ok, _, _, _, list = pcall(Journey.Pick, nil, nil, true)
+    local out = {}
+    for _, z in ipairs(ok and list or {}) do
+        if not z.city and z.count > 0 then
+            table.insert(out, { zone = z.zone, count = z.count, log = #z.log, cont = z.cont, away = z.away })
+        end
+    end
+    choicesCache, choicesAt, choicesLevel = out, GetTime(), level
+    return out
+end
+function Journey.ForgetChoices() choicesCache = nil end
 
 ----------------------------------------------------------------------------------------------
 -- 2) Plan
@@ -448,7 +572,7 @@ local function Save()
     local p = Journey.plan
     if not p then return end
     State().saved = { steps = p.steps, excluded = p.excluded, zones = p.zones, made = p.made, level = p.level,
-                      unplanned = p.unplanned, version = PLAN_VERSION }
+                      unplanned = p.unplanned, runsDone = p.runsDone, manual = p.manual, version = PLAN_VERSION }
 end
 
 -- Every quest in your log that the data knows
@@ -520,6 +644,7 @@ end
 -- Quests of your log the route can't hold, with the reason (shown on the Journey page)
 local function NoteUnplanned(plan)
     plan.unplanned = {}
+    if not Journey.UsesLog() then return end -- top level: your log is only in when you add it
     local inRoute = InRoute(plan)
     local why = {}
     for _, ex in ipairs(plan.excluded or {}) do why[ex.id] = ex.reason end
@@ -619,9 +744,143 @@ function Journey.ScanTrainer()
     return true
 end
 
+-- Farm runs (Endgame page, Tier 0): a dungeon run for pieces that only drop, no quest. One step
+-- per dungeon: right after that dungeon's quest run when the route has one (same visit),
+-- else at the end of the route. Done when every piece is in your bags (or you skip it).
+--  State().farm[dungeonId] = { added, items = { itemId, ... } }
+local function FarmState()
+    local s = State()
+    s.farm = s.farm or {}
+    return s.farm
+end
+Journey.FarmGoals = FarmState
+local function FarmLeft(f)
+    local left = {}
+    local handedIn = {}
+    for _, p in ipairs(Journey.Tier0Pieces and Journey.Tier0Pieces() or {}) do
+        if p.handedIn then handedIn[p.item] = true end
+    end
+    for _, item in ipairs(f.items or {}) do
+        if not (handedIn[item] or (GetItemCount and (GetItemCount(item, true) or 0) > 0) or (IsEquippedItem and IsEquippedItem(item))) then
+            table.insert(left, item)
+        end
+    end
+    return left
+end
+local function PlaceFarm(plan)
+    local kept = {}
+    for _, s in ipairs(plan.steps) do
+        if not (s.kind == "farm" and not s.done) then table.insert(kept, s) end
+    end
+    plan.steps = kept
+    for d, f in pairs(FarmState()) do
+        local left = FarmLeft(f)
+        if #left == 0 then
+            FarmState()[d] = nil
+            Diary("farm done", QCB.DungeonName(d) or tostring(d))
+        else
+            local e = QCB.DungeonEntrance(d)
+            e = type(e) == "table" and e[1]
+            local at
+            for i, s in ipairs(plan.steps) do
+                if s.dungeon == d and not s.done then at = i + 1 end
+            end
+            -- no quest run there: when the route first passes through the zone of its entrance
+            local ez = e and QCB.ParentZone and (QCB.ParentZone(e[1]) or e[1]) or (e and e[1])
+            if not at and ez then
+                local cur = Journey.Current and Journey.Current() or 1
+                for i = cur, #plan.steps do
+                    local s = plan.steps[i]
+                    local sz = s.zone and ((QCB.ParentZone and QCB.ParentZone(s.zone)) or s.zone)
+                    if not s.done and sz == ez then
+                        at = i + 1
+                        local nx = plan.steps[at]
+                        while nx and nx.zone and ((QCB.ParentZone and QCB.ParentZone(nx.zone)) or nx.zone) == ez do
+                            at = at + 1
+                            nx = plan.steps[at]
+                        end
+                        break
+                    end
+                end
+            end
+            at = at or (#plan.steps + 1)
+            table.insert(plan.steps, at, { kind = "farm", dungeon = d, items = left, group = true,
+                zone = e and e[1], place = e and { zone = e[1], x = e[2], y = e[3] } })
+        end
+    end
+end
+
+function Journey.FarmText(s)
+    local names = {}
+    for _, item in ipairs(s.items or {}) do
+        local name = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(item))
+            or (ns.DB.Item.name and ns.DB.Item.name(item)) or ("item " .. item)
+        table.insert(names, name)
+    end
+    return ("Run %s with a group for %s"):format(QCB.DungeonName(s.dungeon) or "the dungeon", table.concat(names, ", "))
+end
+
+-- Add a dungeon's Tier 0 pieces you don't have as a farm run
+function Journey.AddFarm(d, items)
+    local f = { added = time(), items = items }
+    if #FarmLeft(f) == 0 then QCB.Print("You have those pieces already."); return end
+    FarmState()[d] = f
+    Diary("farm", ("%s: %d piece(s)"):format(QCB.DungeonName(d) or tostring(d), #items))
+    if not Journey.IsActive() then
+        Journey.Start()
+    else
+        if Journey.plan then PlaceFarm(Journey.plan) end
+        Journey.Update()
+    end
+    QCB.Print(("Added to your journey: %s."):format(Journey.FarmText({ dungeon = d, items = FarmLeft(f) })))
+end
+function Journey.RemoveFarm(d)
+    FarmState()[d] = nil
+    if Journey.plan then PlaceFarm(Journey.plan) end
+    Journey.Update()
+end
+function Journey.IsFarm(d) return d ~= nil and FarmState()[d] ~= nil end
+-- How many steps ahead a dungeon's farm run is (like PlannedStep), or nil
+function Journey.FarmStep(d)
+    local plan, cur = Journey.plan, Journey.Current and Journey.Current()
+    if not (plan and Journey.IsActive()) then return nil end
+    local n = 0
+    for i, s in ipairs(plan.steps) do
+        if not s.done and not s.skipped then
+            if not cur or i >= cur then n = n + 1 end
+            if s.kind == "farm" and s.dungeon == d then return math.max(n, 1) end
+        end
+    end
+end
+
+-- The row number (as the Journey list shows it) and the step where a quest's open work starts,
+-- or a dungeon's farm run (farmDungeon). Used by "> step N" labels so they match the list.
+function Journey.StepRow(questId, farmDungeon)
+    local plan = Journey.plan
+    if not (plan and Journey.IsActive()) then return nil end
+    for i, s in ipairs(plan.steps) do
+        if not s.done and not s.skipped then
+            if (questId and s.quest == questId) or (farmDungeon and s.kind == "farm" and s.dungeon == farmDungeon) then
+                return i, s
+            end
+        end
+    end
+end
+
+-- "step 13: Turn in X, Dustwallow Marsh" for labels
+function Journey.StepRowText(questId, farmDungeon)
+    local i, s = Journey.StepRow(questId, farmDungeon)
+    if not i then return nil end
+    local what = s.kind == "farm" and "group run" or (s.kind == "accept" and "accept") or (s.kind == "turnin" and "turn in")
+        or (s.kind == "objectives" and "objectives") or Journey.StepLabel(s)
+    local z = s.zone or s.toZone
+    return ("step %d: %s%s"):format(i, what, z and (", " .. QCB.ZoneName(z)) or ""), i
+end
+
 function Journey.PlaceTraining()
     local plan = Journey.plan
     if not plan then return end
+    PlaceFarm(plan)
     local level = UnitLevel("player")
     local due = level - level % 2
     -- unknown (never saw you at a trainer): your level now counts as trained, from here on we know
@@ -658,7 +917,8 @@ function Journey.PlaceTraining()
         local looked = 0
         for i = (Journey.Current() or 1), #plan.steps do
             local s = plan.steps[i]
-            if not s.done then
+            -- (a step waiting for a level is no visit: training after it would come first)
+            if not s.done and not s.waiting then
                 looked = looked + 1
                 if looked > TRAINER_LOOKAHEAD then break end
                 tr = s.place and at_trainer(C.WorldPos(s.place), TRAINER_AT)
@@ -737,10 +997,33 @@ end
 -- continent. When that comes out (almost) empty, once more without the quests that were left
 -- out, then on the other continent; the fullest of these wins.
 local MIN_NEW = 4
+-- How soon the plan makes you grind: the step number of its first "reach level N" (none: past the end)
+local function GrindAt(steps)
+    local lvl = UnitLevel("player")
+    for i, s in ipairs(steps) do
+        if s.kind == "level" and (s.level or 0) > lvl then return i end
+    end
+    return #steps + 1
+end
 local function MakePart(first, lockedIds, opts)
     local best, avoid, flip
-    for attempt = 1, 3 do
-        local ids, zones, scores = Journey.Pick(avoid, flip)
+    local attempt = 0
+    while attempt < 4 do
+        attempt = attempt + 1
+        if attempt == 4 then
+            -- The plan here makes you grind soon (a night elf in Kalimdor at 46, the Plaguelands
+            -- full of quests): the other continent is planned too, and wins if it keeps you
+            -- questing clearly longer
+            -- (not again within 2 levels of the last time: an orc went Thousand Needles,
+            -- Stranglethorn, Thousand Needles, Stranglethorn at 28-30)
+            local lvl = UnitLevel("player")
+            local soon = best and GRIND_SOON and lvl >= CROSS_FROM and not Journey.Manual()
+                and #Journey.FocusZones() == 0 and GrindAt(best.steps) <= GRIND_SOON
+                and lvl >= (State().grindFlip or -99) + FLIP_WAIT
+            if not soon or best.flipped then break end
+            avoid, flip = nil, true
+        end
+        local ids, zones, scores = Journey.Pick(avoid, flip, nil, opts and opts.startPos, opts and opts.startZone)
         local picked = {}
         for _, id in ipairs(ids) do picked[id] = true end
         local have = {}
@@ -749,31 +1032,45 @@ local function MakePart(first, lockedIds, opts)
             if id and not have[id] and not State().skipped[id] then have[id] = true; table.insert(ids, id) end
         end
         for _, id in ipairs(first or {}) do add(id) end
-        for _, id in ipairs(LogQuests()) do add(id) end
+        if Journey.UsesLog() then for _, id in ipairs(LogQuests()) do add(id) end end
         for _, id in ipairs(Journey.GoalQuests()) do add(id) end
         local waiting, acceptOnly
         ids, waiting, acceptOnly = OneContinent(ids, zones and zones[1], lockedIds)
         local o = {}
         for k, v in pairs(opts or {}) do o[k] = v end
         o.acceptOnly = acceptOnly
+        o.dungeons = Journey.DungeonQuestSet()
         local steps, excluded = QCB.ZoneGuide.PlanSteps(ids, o)
         for _, w in ipairs(waiting) do table.insert(excluded, w) end
         local new = 0
         for _, st in ipairs(steps) do
             if st.kind == "turnin" and picked[st.quest] then new = new + 1 end
         end
+        if attempt == 4 then
+            if new >= MIN_NEW and GrindAt(steps) >= GrindAt(best.steps) + GRIND_SOON / 2 then
+                Diary("plan", ("grinding soon here (step %d): the other continent has quests (first grind at step %d)")
+                    :format(GrindAt(best.steps), GrindAt(steps)))
+                best = { steps = steps, excluded = excluded, zones = zones, scores = scores, new = new, flipped = true }
+                State().grindFlip = UnitLevel("player")
+            end
+            break
+        end
         if not best or new > best.new then
-            best = { steps = steps, excluded = excluded, zones = zones, scores = scores, new = new }
+            best = { steps = steps, excluded = excluded, zones = zones, scores = scores, new = new, flipped = flip }
         end
-        if new >= MIN_NEW or #(zones or {}) == 0 then break end
-        if attempt == 1 then
-            avoid = {}
-            for _, ex in ipairs(excluded) do if picked[ex.id] then avoid[ex.id] = true end end
-            if not next(avoid) then flip = true end
-        else
-            flip = true
+        if new >= MIN_NEW or #(zones or {}) == 0 then
+            -- (a good plan: one more look only if it makes you grind soon)
+            attempt = 3
+        elseif attempt < 3 then
+            if attempt == 1 then
+                avoid = {}
+                for _, ex in ipairs(excluded) do if picked[ex.id] then avoid[ex.id] = true end end
+                if not next(avoid) then flip = true end
+            else
+                flip = true
+            end
+            Diary("plan", ("only %d new quest(s) planned: %s"):format(new, flip and "trying the other continent" or "trying other quests"))
         end
-        Diary("plan", ("only %d new quest(s) planned: %s"):format(new, flip and "trying the other continent" or "trying other quests"))
     end
     return best
 end
@@ -787,7 +1084,7 @@ function Journey.Replan(reason)
         local steps, excluded, zones, scores = part.steps, part.excluded, part.zones, part.scores
         PullIntoPockets(steps, 1)
         Journey.plan = { steps = steps, excluded = excluded, zones = zones, scores = scores,
-                         made = time(), level = UnitLevel("player"), reason = reason }
+                         made = time(), level = UnitLevel("player"), reason = reason, manual = Journey.Manual() }
         State().zone = zones[1]
     end)
     if not ok then
@@ -817,11 +1114,65 @@ function Journey.Extend(reason, lockSteps)
     -- the last few steps you've done stay (for the Journey page), then the locked ones
     local doneTotal = 0
     for _, s in ipairs(plan.steps) do if s.done then doneTotal = doneTotal + 1 end end
+    -- a dungeon run is never cut in two: the locked part takes the rest of it too
+    -- nor is a quest you started in it: right after step 12, the rest of a quest begun in the locked
+    -- part (its objectives, its hand-in) in the same zone stays with it (it used to leave Azshara
+    -- with Betrayed done and come back for it after Dustwallow and Tanaris)
+    local lastDungeon, closed = nil, false
+    local zoneOfLast, extra, started = nil, 0, {}
+    -- Steps left behind on the other continent (they waited for a level while the journey moved
+    -- on): not kept at the front, they'd be your next step the moment you level, with no boat
+    -- (a troll in Desolace at 32 was sent to Arathi and Stranglethorn and back). They go back to
+    -- the planner, which keeps them for when the journey takes you there.
+    local behind = {}
+    do
+        local lastDone, doneCont
+        for i, s in ipairs(plan.steps) do
+            if s.done then
+                lastDone = i
+                local p = s.place and QCB.Catchup.WorldPos(s.place)
+                if p then doneCont = p.cont end
+            end
+        end
+        for i, s in ipairs(plan.steps) do
+            if lastDone and i < lastDone and doneCont and not s.done and s.quest and s.kind ~= "train"
+                and not (plan.blocked and plan.blocked[s.quest]) and not s.skipped then
+                local p = s.place and QCB.Catchup.WorldPos(s.place)
+                if p and p.cont ~= doneCont then behind[s.quest] = true end
+            end
+        end
+        -- (the whole quest goes back: a hand-in kept further on without its accept is a step
+        -- for a quest you never picked up)
+        for _, s in ipairs(plan.steps) do
+            if not s.done and s.quest and behind[s.quest] then behind[s] = true end
+        end
+    end
     for _, s in ipairs(plan.steps) do
+        local lockIt = false
+        if behind[s] and not NO_BEHIND then
+            -- (left out: planned again below)
+        elseif not s.done and s.kind ~= "train" and not closed then
+            if locked < (lockSteps or LOCKED) then
+                lockIt = true
+            elseif lastDungeon and s.dungeon == lastDungeon then
+                lockIt = true
+            elseif zoneOfLast and s.quest and started[s.quest] and (s.kind == "objectives" or s.kind == "turnin")
+                and s.zone == zoneOfLast and extra < 8 then
+                lockIt, extra = true, extra + 1
+            else
+                closed = true
+            end
+            if lockIt and not s.waiting then
+                lastDungeon = s.dungeon
+                if s.quest and (s.kind == "accept" or s.kind == "objectives") then started[s.quest] = true end
+                if s.quest then zoneOfLast = s.zone
+                elseif s.kind == "fly" or s.kind == "travel" then zoneOfLast = nil end
+            end
+        end
         if s.done then
             doneKept = doneKept + 1
             if doneTotal - doneKept < 20 or s.skipped then table.insert(keep, s) end -- skipped: always, to bring back
-        elseif locked < (lockSteps or LOCKED) and s.kind ~= "train" then
+        elseif lockIt then
             -- waiting steps (for a level, or a quest you skipped) stay where they are too, but the
             -- 12 locked steps are the ones you see
             table.insert(keep, s)
@@ -856,6 +1207,7 @@ function Journey.Extend(reason, lockSteps)
         plan.steps = keep
         plan.excluded = excluded
         plan.extended = time()
+        plan.manual = Journey.Manual()
         plan.level = UnitLevel("player")
         Diary("extend", ("%s: kept %d, planned %d more"):format(tostring(reason), locked, #tail))
     end)
@@ -877,10 +1229,14 @@ function Journey.Resume()
     if type(saved) == "table" and type(saved.steps) == "table" and saved.version == PLAN_VERSION
         and #saved.steps > 0 and (QCB.EnsureIndex and QCB.EnsureIndex()) then
         Journey.plan = { steps = saved.steps, excluded = saved.excluded or {}, zones = saved.zones or {},
-                         made = saved.made or time(), level = saved.level, unplanned = saved.unplanned or {},
+                         made = saved.made or time(), level = saved.level, unplanned = saved.unplanned or {}, runsDone = saved.runsDone, manual = saved.manual,
                          reason = "resumed" }
         lastReplan = GetTime()
         Diary("resume", #saved.steps .. " steps")
+        if Journey.PruneEndgame then pcall(Journey.PruneEndgame) end
+        PlaceFarm(Journey.plan) -- farm runs you added (they may have been added before a reload)
+        -- a top-level character whose route was made for levelling: only what you choose from now
+        if Journey.Manual() and not Journey.plan.manual then Journey.Replan("top level"); return end
         Journey.Update()
         return
     end
@@ -898,7 +1254,7 @@ local function Ready(id)
 end
 
 -- Is this step done right now?
-local function StepDone(s, here)
+local function StepDone(s, here, isNext)
     if s.skipped then return true end -- you skipped it (click its circle again to bring it back)
     local id = s.quest
     if s.kind == "accept" then return QCB.IsOnQuest(id) or QCB.IsCompleted(id) end
@@ -906,8 +1262,11 @@ local function StepDone(s, here)
     if s.kind == "turnin" then return QCB.IsCompleted(id) end
     if s.kind == "level" then return UnitLevel("player") >= s.level end
     if s.kind == "train" then return s.trained == true or s.reached == true end
+    if s.kind == "farm" then return #FarmLeft({ items = s.items }) == 0 end
     if s.kind == "fly" or s.kind == "travel" then
-        if here == s.toZone then s.reached = true end
+        -- being there counts only for the next step: a later "Fly to X" while you happen to stand in X
+        -- is still ahead of you (it used to tick itself off, and each replan added another one)
+        if isNext and here == s.toZone then s.reached = true end
         return s.reached == true
     end
     return true
@@ -977,8 +1336,37 @@ function Journey.Current() return current end
 -- route can't happen (e.g. you abandoned the quest it needs). Such quests leave the route, and
 -- quests that need them too, with a note in the diary. Runs on every update.
 local function Repair(plan)
+    -- two trips to the same zone with no quest step between (left over from replans): keep the last one
+    do
+        local keep, n = {}, #plan.steps
+        for i, s in ipairs(plan.steps) do
+            local dup = false
+            if (s.kind == "fly" or s.kind == "travel") and not s.skipped then
+                for j = i + 1, n do
+                    local t = plan.steps[j]
+                    if t.quest or t.kind == "level" or t.kind == "farm" then break end
+                    if (t.kind == "fly" or t.kind == "travel") and t.toZone == s.toZone then dup = true; break end
+                end
+            end
+            if not dup then table.insert(keep, s) end
+        end
+        if #keep < n then plan.steps = keep end
+    end
+
     -- quests waiting on one you skipped: they stay (and come back with it), they just wait
     local skipped = State().skipped or {}
+    -- every quest before a goal in its chain (from the quest data, not from what's offered now:
+    -- a quest "not offered" would cut the path there)
+    local goalPath = {}
+    local function before(id, depth)
+        if goalPath[id] or depth > 60 then return end
+        goalPath[id] = true
+        local q = QCB.quests[id]
+        for _, l in ipairs({ q and q.preGroup or {}, q and q.preSingle or {} }) do
+            for _, pq in ipairs(l) do if not QCB.IsCompleted(pq) then before(pq, depth + 1) end end
+        end
+    end
+    for id in pairs(State().goals or {}) do before(id, 0) end
     plan.blocked = {}
     local changed = true
     while changed do
@@ -1009,7 +1397,11 @@ local function Repair(plan)
                     missing = nil
                 end
                 -- what the game told us: the quest giver didn't offer it, it's removed, you're past it
-                local can, why = ns.DB.CanTake(s.quest)
+                local can, why, final = ns.DB.CanTake(s.quest)
+                -- a quest on the way to a goal you chose stays unless it's gone for good (a quest
+                -- giver who "didn't offer it" may only have been hidden: Marduke, a ghost you see
+                -- with the Spectral Essence, took Ras Frostwhisper's whole chain with him)
+                if can == false and not final and goalPath[s.quest] then can = true end
                 if not missing and can == false then
                     Journey.RemoveQuest(s.quest)
                     Journey.Diary("dropped", ("%s: %s"):format(QCB.QuestName(s.quest), tostring(why)))
@@ -1026,6 +1418,21 @@ local function Repair(plan)
             if s.kind == "turnin" and s.quest and not s.skipped and not plan.blocked[s.quest] then turnedInBefore[s.quest] = true end
         end
     end
+    -- trips at the end with nothing to do after them (their quests were dropped): out, not "Travel to
+    -- Arathi Highlands, Eastern Plaguelands, Western Plaguelands" with no quest between
+    do
+        local keep, ahead = {}, false
+        for i = #plan.steps, 1, -1 do
+            local s = plan.steps[i]
+            if (s.kind == "fly" or s.kind == "travel") and not s.done and not s.skipped then
+                if ahead then table.insert(keep, 1, s) end
+            else
+                if not s.done then ahead = true end
+                table.insert(keep, 1, s)
+            end
+        end
+        if #keep < #plan.steps then plan.steps = keep end
+    end
 end
 
 local pendingFix
@@ -1040,6 +1447,7 @@ function Journey.Update(quiet)
     for i = #steps, 1, -1 do
         local s = steps[i]
         if s.kind == "fly" or s.kind == "travel" then
+            s.laterDone = laterDone or nil
             if laterDone then s.reached = true end
         elseif s.quest and StepDone(s, here) then
             laterDone = true
@@ -1050,11 +1458,40 @@ function Journey.Update(quiet)
     local function Walkthrough()
         current, left = nil, 0
         for i, s in ipairs(plan.steps) do
-            s.done = StepDone(s, here)
+            if current and (s.kind == "fly" or s.kind == "travel") and not s.laterDone then s.reached = nil end
+            s.done = StepDone(s, here, current == nil)
             s.waiting = not s.done and Waiting(s, gated) or nil
             if not s.done and not s.waiting then
                 current = current or i
                 left = left + 1
+            end
+        end
+        -- in the middle of a dungeon run (some of its group steps done, some not): nothing from
+        -- outside comes in between (a level-up inside used to bring back a step that waited for
+        -- its mobs, and the run fell apart)
+        -- (only steps that came back from before the run: what the run itself needs stays)
+        local lastDone, open, needed = {}, {}, {}
+        for i, s in ipairs(plan.steps) do
+            if s.group and s.dungeon and s.kind == "objectives" and not s.skipped then
+                if s.done then lastDone[s.dungeon] = i else open[s.dungeon] = true end
+            end
+            if s.dungeon and s.quest and not s.done then needed[s.quest] = true end
+        end
+        for d, last in pairs(lastDone) do
+            if open[d] and current and current < last then
+                local changed = false
+                for i = current, last - 1 do
+                    local s = plan.steps[i]
+                    if not s.done and not s.waiting and s.dungeon ~= d and not (s.quest and needed[s.quest]) then
+                        s.waiting, left, changed = true, left - 1, true
+                    end
+                end
+                if changed then
+                    current = nil
+                    for i, s in ipairs(plan.steps) do
+                        if not s.done and not s.waiting then current = i; break end
+                    end
+                end
             end
         end
     end
@@ -1127,13 +1564,47 @@ function Journey.Update(quiet)
         end
     end
     plan.left = left
+    -- a dungeon run just finished (every quest's objectives inside are done): the levels you got
+    -- there change what's worth doing next, so the route after its hand-ins is planned again now
+    -- instead of keeping the next 12 steps
+    plan.runsDone = plan.runsDone or {}
+    local runOpen, runSeen = {}, {}
+    for _, s in ipairs(plan.steps) do
+        if s.kind == "objectives" and s.group and s.dungeon then
+            runSeen[s.dungeon] = true
+            if not s.done then runOpen[s.dungeon] = true end
+        end
+    end
+    for d in pairs(runSeen) do
+        if not runOpen[d] and not plan.runsDone[d] then
+            plan.runsDone[d] = true
+            -- keep the steps up to the last hand-in of a quest from that dungeon
+            local runQuest, lock, n = {}, 0, 0
+            for _, s in ipairs(plan.steps) do
+                if s.kind == "objectives" and s.dungeon == d then runQuest[s.quest] = true end
+            end
+            for _, s in ipairs(plan.steps) do
+                if not s.done and s.kind ~= "train" then
+                    n = n + 1
+                    if s.quest and runQuest[s.quest] then lock = n end
+                end
+            end
+            local name = QCB.DungeonName(d) or QCB.ZoneName(d)
+            C_Timer.After(1, function()
+                if Journey.plan == plan and Journey.IsActive() then
+                    Diary("dungeon run", name .. ": planned again from your new level")
+                    Journey.Extend("after " .. name, lock)
+                end
+            end)
+        end
+    end
     if quiet then return end
     if Journey.IsActive() and not pendingFix then
         -- a quest in your log that isn't in the route (you picked it up yourself, or the route
         -- lost it): fit it in after the locked steps
         local inRoute = InRoute(plan)
         local missing
-        for _, id in ipairs(LogQuests()) do
+        for _, id in ipairs(Journey.UsesLog() and LogQuests() or {}) do
             if not inRoute[id] and not State().skipped[id] and not (plan.unplanned and plan.unplanned[id]) then
                 missing = id
                 break
@@ -1169,7 +1640,9 @@ function Journey.Start()
     Journey.Replan("start")
     if Journey.ShowTracker then Journey.ShowTracker(true) end
     local plan = Journey.plan
-    if plan and #plan.steps == 0 then
+    if plan and #plan.steps == 0 and Journey.Manual() then
+        QCB.Print("Your journey is empty: choose what to do on the Journey page (/qw).")
+    elseif plan and #plan.steps == 0 then
         QCB.Print("No quests to plan from here right now. Try again after you level up or move to another zone.")
     elseif plan then
         local names = {}
@@ -1221,6 +1694,7 @@ function Journey.StepLabel(s)
     if s.kind == "travel" then return "Travel to " .. tostring(QCB.ZoneName(s.toZone)) end
     if s.kind == "fly" then return "Fly to " .. tostring(s.dest or QCB.ZoneName(s.toZone)) end
     if s.kind == "level" then return "Reach level " .. tostring(s.level) end
+    if s.kind == "farm" then return Journey.FarmText(s) end
     return s.kind or ""
 end
 
@@ -1413,14 +1887,655 @@ local function Goals()
 end
 Journey.Goals = Goals
 
+----------------------------------------------------------------------------------------------
+-- Dungeons you chose to do. The journey levels you zone by zone; a dungeon goes in only when
+-- you add it. Then its quests are planned like the others: picked up on the way first, one
+-- visit to the dungeon (with a group), handed in after. Once the run is done the rest of the
+-- route is planned again from your new level.
+--  State().dungeons[dungeonId] = { added = time() }
+----------------------------------------------------------------------------------------------
+
+local function DungeonGoals()
+    local s = State()
+    s.dungeons = s.dungeons or {}
+    return s.dungeons
+end
+Journey.DungeonGoals = DungeonGoals
+
+-- How far above your level a dungeon quest may start and still be part of this visit (the
+-- dungeon's quests for much later, Scarlet Monastery's Cathedral at 20, are a later visit)
+local DUNGEON_REQ_ABOVE = 4
+
+-- Given by an NPC of the other faction only, or one standing in the other faction's capital
+-- (In Search of Thaelrid starts in Darnassus; the data says any race may take it)
+local ENEMY_CAPITALS = {
+    Horde = { [1519] = true, [1537] = true, [1657] = true },     -- Stormwind, Ironforge, Darnassus
+    Alliance = { [1637] = true, [1638] = true, [1497] = true },  -- Orgrimmar, Thunder Bluff, Undercity
+}
+local function OtherFactionGiver(id)
+    local sb = ns.DB.Quest.startedBy and ns.DB.Quest.startedBy(id)
+    local npcs = type(sb) == "table" and sb[1]
+    if type(npcs) ~= "table" or not npcs[1] then return false end
+    local faction = UnitFactionGroup("player")
+    local mine = (faction == "Horde") and "H" or "A"
+    local enemy = ENEMY_CAPITALS[faction] or {}
+    for _, n in ipairs(npcs) do
+        local f = ns.DB.Npc.friendlyToFaction and ns.DB.Npc.friendlyToFaction(n)
+        local friendly = type(f) ~= "string" or f == "" or f:find(mine)
+        if friendly then
+            local spawns = ns.DB.Npc.spawns and ns.DB.Npc.spawns(n)
+            local inEnemyCity = type(spawns) == "table" and next(spawns) ~= nil
+            for z in pairs(type(spawns) == "table" and spawns or {}) do
+                if not enemy[z] then inEnemyCity = false end
+            end
+            if not inEnemyCity then return false end
+        end
+    end
+    return true
+end
+
+-- A quest whose way there goes through another dungeon's quests (Blackrock Depths' The
+-- Challenge comes after Stratholme and Scholomance quests): a goal of its own, not this visit
+local function ThroughOtherDungeon(id, d)
+    for _, p in ipairs(QCB.UnlockPath(id) or {}) do
+        local pd = p ~= id and not QCB.IsCompleted(p) and QCB.DungeonOf(p)
+        if pd and pd ~= d then return true end
+    end
+    return false
+end
+
+-- A quest on the way that starts on the other continent (The Power to Destroy... for
+-- Ragefire Chasm starts in the Undercity): the run would wait for a boat trip
+local function StartsAcrossSea(id, cont)
+    local sb = ns.DB.Quest.startedBy and ns.DB.Quest.startedBy(id)
+    if type(sb) ~= "table" then return false end
+    local lists = { { sb[1], ns.DB.Npc }, { sb[2], ns.DB.Object } }
+    for _, l in ipairs(lists) do
+        for _, eid in ipairs(type(l[1]) == "table" and l[1] or {}) do
+            local spawns = l[2] and l[2].spawns and l[2].spawns(eid)
+            for z in pairs(type(spawns) == "table" and spawns or {}) do
+                if not QCB.IsDungeon(z) then
+                    local c = QCB.ContinentName(QCB.ParentZone(z) or z)
+                    if c == cont or c == "Other" then return false end
+                elseif QCB.DungeonId(z) then
+                    return false
+                end
+            end
+        end
+    end
+    return lists[1][1] ~= nil or lists[2][1] ~= nil
+end
+local function PathAcrossSea(id, d)
+    local e = QCB.DungeonEntrance(d)
+    e = type(e) == "table" and e[1]
+    if not (type(e) == "table" and e[1]) then return false end
+    local cont = QCB.ContinentName(QCB.ParentZone(e[1]) or e[1])
+    for _, p in ipairs(QCB.UnlockPath(id) or { id }) do
+        if not QCB.IsCompleted(p) and not QCB.IsOnQuest(p) and StartsAcrossSea(p, cont) then return true end
+    end
+    return false
+end
+
+-- A dungeon's quests you can still do: not done, for you, the way to them open, not for much
+-- later, all on the dungeon's continent (sorted)
+function Journey.DungeonQuests(d, level)
+    local out = {}
+    if not d then return out end
+    level = level or UnitLevel("player")
+    local skipped = State().skipped
+    for id, q in pairs(QCB.quests or {}) do
+        if not q.repeatable and not skipped[id] and not QCB.IsCompleted(id) and QCB.DungeonOf(id) == d
+            and (q.req or 0) <= level + DUNGEON_REQ_ABOVE then
+            local mine = QCB.IsOnQuest(id)
+            if not mine then
+                local can, _, past = ns.DB.CanTake(id)
+                mine = can ~= false and not past and QCB.UnlockPath(id) ~= nil
+                    and not OtherFactionGiver(id) and not ThroughOtherDungeon(id, d) and not PathAcrossSea(id, d)
+            end
+            if mine then table.insert(out, id) end
+        end
+    end
+    table.sort(out)
+    return out
+end
+
+-- { [questId] = dungeonId } for every dungeon you added (what the planner may plan inside one).
+-- A dungeon with nothing left to do leaves your goals.
+-- (the quests a dungeon had when you added it: what's left of those, so the visit is the one you
+-- chose and doesn't grow as you level)
+local function GoalDungeonQuests(d)
+    local g = DungeonGoals()[d]
+    if not (g and type(g.quests) == "table") then return Journey.DungeonQuests(d) end
+    local open, skipped = {}, State().skipped
+    for _, id in ipairs(g.quests) do
+        if not QCB.IsCompleted(id) and not skipped[id] then
+            local can, _, past = ns.DB.CanTake(id)
+            if QCB.IsOnQuest(id) or (can ~= false and not past) then table.insert(open, id) end
+        end
+    end
+    return open
+end
+Journey.GoalDungeonQuests = GoalDungeonQuests
+
+function Journey.DungeonQuestSet()
+    local set = {}
+    for d in pairs(DungeonGoals()) do
+        local ids = GoalDungeonQuests(d)
+        if #ids == 0 then
+            DungeonGoals()[d] = nil
+            Diary("dungeon done", QCB.DungeonName(d) or tostring(d))
+        end
+        for _, id in ipairs(ids) do
+            set[id] = d
+            -- the quests before it too (Disharmony of Flame before Commander Gor'shak): with a
+            -- group, their elites are fine
+            for _, p in ipairs(QCB.UnlockPath(id) or {}) do if set[p] == nil then set[p] = d end end
+        end
+    end
+    -- a quest you added for its reward (a ring from Stratholme): its dungeon steps are your choice
+    -- too, so they go in like a dungeon you added (it was left out as "dungeon quest" before)
+    for qid in pairs(Goals()) do
+        local d = Journey.GoalDungeon(qid)
+        if d then
+            for _, p in ipairs(QCB.UnlockPath(qid) or { qid }) do
+                if set[p] == nil then set[p] = QCB.DungeonOf(p) or d end
+            end
+        end
+    end
+    return set
+end
+
+-- The dungeon a goal's way leads through (its own quest's, else the first on its path), or nil
+function Journey.GoalDungeon(qid)
+    local d = QCB.DungeonOf(qid)
+    if d then return d end
+    for _, p in ipairs(QCB.UnlockPath(qid) or {}) do
+        if not QCB.IsCompleted(p) and QCB.DungeonOf(p) then return QCB.DungeonOf(p) end
+    end
+    return nil
+end
+
+-- Dungeons an endgame goal added: its chain may need more than one visit
+function Journey.MultiRunSet()
+    local set
+    for d, g in pairs(DungeonGoals()) do
+        if g.endgame then
+            set = set or {}
+            set[d] = true
+            for _, other in ipairs(QCB.DungeonGroup and QCB.DungeonGroup(d) or {}) do set[other] = true end
+        end
+    end
+    -- a reward goal's chain may go in and out of its dungeon (Penelope's Rose: three quests in
+    -- Scholomance, each handed in at Caer Darrow)
+    for qid in pairs(Goals()) do
+        for _, p in ipairs(QCB.UnlockPath(qid) or { qid }) do
+            local d = not QCB.IsCompleted(p) and QCB.DungeonOf(p)
+            if d then
+                set = set or {}
+                set[d] = true
+                for _, other in ipairs(QCB.DungeonGroup and QCB.DungeonGroup(d) or {}) do set[other] = true end
+            end
+        end
+    end
+    return set
+end
+
+function Journey.IsDungeonGoal(d) return d ~= nil and DungeonGoals()[d] ~= nil end
+
+-- Levels a dungeon is for, from its quests: lowest level to pick one up, highest quest level
+-- (worked out once for every dungeon: the page asks on every refresh)
+local dungeonLevels, dungeonLevelsFor
+local function AllDungeonLevels()
+    if dungeonLevelsFor ~= QCB.quests then
+        dungeonLevels, dungeonLevelsFor = {}, QCB.quests
+        for id, q in pairs(QCB.quests or {}) do
+            local d = QCB.DungeonOf(id)
+            if d and not q.repeatable then
+                local req, ql = q.req or 1, q.level or 0
+                if ql > 0 then
+                    local e = dungeonLevels[d] or {}
+                    e.lo = math.min(e.lo or req, req)
+                    e.hi = math.max(e.hi or ql, ql)
+                    dungeonLevels[d] = e
+                end
+            end
+        end
+    end
+    return dungeonLevels
+end
+-- The usual levels for a group in each dungeon (its quests alone span too wide: Blackrock Depths
+-- has quests from 40); dungeons not listed (Blackmaw Hold) keep the range of their quests
+local DUNGEON_RANGE = {
+    [2437] = { 13, 18 }, [718] = { 17, 24 }, [1581] = { 17, 26 }, [209] = { 22, 30 }, [719] = { 24, 32 },
+    [717] = { 24, 32 }, [133] = { 29, 38 }, [721] = { 29, 38 }, [491] = { 30, 40 }, [796] = { 34, 45 }, [722] = { 37, 46 },
+    [1337] = { 41, 51 }, [1176] = { 44, 54 }, [2100] = { 46, 55 }, [1477] = { 50, 56 }, [1584] = { 52, 60 },
+    [1583] = { 55, 60 }, [2557] = { 55, 60 }, [2057] = { 58, 60 }, [2017] = { 58, 60 },
+}
+function Journey.DungeonLevels(d)
+    local r = DUNGEON_RANGE[d]
+    if r then return r[1], r[2] end
+    local e = AllDungeonLevels()[d]
+    if e then return e.lo, e.hi end
+end
+
+-- Dungeons worth a look at your level: { {id, name, quests, lo, hi}, ... }, closest first
+-- Raids and battlegrounds aren't a run with a group of five: not in this list (raids come with
+-- the endgame goals)
+local NOT_A_DUNGEON_RUN = {
+    [1977] = true, [2159] = true, [2677] = true, [2717] = true, [3428] = true, [3429] = true, [3456] = true,
+    [2597] = true, [3277] = true, [3358] = true,
+}
+function Journey.DungeonsForLevel(level)
+    level = level or UnitLevel("player")
+    local list = {}
+    for d, e in pairs(AllDungeonLevels()) do
+        if not NOT_A_DUNGEON_RUN[d] then
+            local lo, hi = Journey.DungeonLevels(d)
+            if lo and hi and hi >= level - 2 and lo <= level + 3 then
+                local n = #Journey.DungeonQuests(d)
+                if n > 0 or DungeonGoals()[d] then
+                    table.insert(list, { id = d, name = QCB.DungeonName(d) or QCB.ZoneName(d), quests = n, lo = lo, hi = hi })
+                end
+            end
+        end
+    end
+    table.sort(list, function(a, b) return a.lo < b.lo or (a.lo == b.lo and a.name < b.name) end)
+    return list
+end
+
+function Journey.AddDungeon(d)
+    if not d then return end
+    local ids = Journey.DungeonQuests(d)
+    local name = QCB.DungeonName(d) or QCB.ZoneName(d)
+    if #ids == 0 then QCB.Print(("Nothing left for you to do in %s."):format(name)); return end
+    DungeonGoals()[d] = { added = time(), quests = ids }
+    Diary("dungeon", ("%s: %d quest(s)"):format(name, #ids))
+    if not Journey.IsActive() then
+        Journey.Start()
+    else
+        Journey.Extend("dungeon " .. name)
+    end
+    QCB.Print(("Added to your journey: %s (%d quests). Pick them up on the way, then go with a group."):format(name, #ids))
+end
+
+function Journey.RemoveDungeon(d)
+    if not (d and DungeonGoals()[d]) then return end
+    DungeonGoals()[d] = nil
+    local name = QCB.DungeonName(d) or QCB.ZoneName(d)
+    Diary("dungeon removed", name)
+    -- its quests leave the route unless you have them already
+    if Journey.plan then
+        for _, id in ipairs(GoalDungeonQuests(d)) do
+            if not QCB.IsOnQuest(id) and not Journey.IsGoal(id) then RemoveQuest(id) end
+        end
+    end
+    if Journey.IsActive() then Journey.Extend("dungeon removed: " .. name) end
+end
+
+----------------------------------------------------------------------------------------------
+-- Endgame goals (owner's request, 2026-12-03): keys, attunements and Tier 0.5. Each is a quest
+-- chain in QuestieDB, found by the name of its last quest (the version for your faction and
+-- class); adding one puts the whole chain in your journey, with the dungeons it needs. Keys that
+-- only drop (Stratholme, Dire Maul) add their dungeon. Raids WoW Forever hasn't opened yet are
+-- listed as not open, and can't be added.
+--  State().endgame[key] = { added, final = questId }
+----------------------------------------------------------------------------------------------
+
+-- Raids open on WoW Forever ([areaId] = true). None yet (2026-12): Nefarian, Ragnaros and
+-- Onyxia aren't in the game.
+local RAID_OPEN = {}
+
+local ENDGAME = {
+    { key = "ubrs", group = "key", title = "Upper Blackrock Spire", what = "Seal of Ascension", item = 12344,
+      finals = { "Seal of Ascension" } },
+    { key = "scholo", group = "key", title = "Scholomance", what = "Skeleton Key", item = 13704,
+      finals = { "The Key to Scholomance" } },
+    { key = "strat", group = "key", title = "Stratholme, the back gate", what = "Key to the City", item = 12382,
+      dungeon = 2017, from = "Magistrate Barthilas" },
+    { key = "dm", group = "key", title = "Dire Maul North and West", what = "Crescent Key", item = 18249,
+      dungeon = 2557, from = "Pusillin" },
+    { key = "t05", group = "tier", title = "Tier 0.5", what = "Dungeon Set 2, your class's chain",
+      finals = { "Saving the Best for Last" } },
+    { key = "ony", group = "raid", raid = 2159, title = "Onyxia's Lair", what = "Drakefire Amulet", item = 16309,
+      finals = { "Blood of the Black Dragon Champion", "Drakefire Amulet" } },
+    { key = "mc", group = "raid", raid = 2717, title = "Molten Core", what = "Attunement to the Core",
+      finals = { "Attunement to the Core" } },
+    { key = "bwl", group = "raid", raid = 2677, title = "Blackwing Lair", what = "Blackhand's Command",
+      finals = { "Blackhand's Command" } },
+}
+Journey.ENDGAME = ENDGAME
+
+local function EndgameState()
+    local s = State()
+    s.endgame = s.endgame or {}
+    return s.endgame
+end
+Journey.EndgameGoals = EndgameState
+
+local function EndgameDef(key)
+    for _, g in ipairs(ENDGAME) do if g.key == key then return g end end
+end
+
+-- The whole chain to a quest, earlier quests first, done ones included (for "3 of 7")
+local function FullChain(id, out, seen, depth)
+    out, seen, depth = out or {}, seen or {}, depth or 0
+    if seen[id] or depth > 40 then return out end
+    seen[id] = true
+    local q = QCB.quests and QCB.quests[id]
+    if q then
+        for _, p in ipairs(q.preGroup or {}) do FullChain(p, out, seen, depth + 1) end
+        if q.preSingle and q.preSingle[1] then
+            -- one of these: the one you did, else the one the route would take
+            local pick
+            for _, p in ipairs(q.preSingle) do if QCB.IsCompleted(p) then pick = p; break end end
+            if not pick then
+                for _, p in ipairs(q.preSingle) do if QCB.quests[p] and QCB.UnlockPath(p) then pick = p; break end end
+            end
+            if pick then FullChain(pick, out, seen, depth + 1) end
+        end
+    end
+    table.insert(out, id)
+    return out
+end
+
+-- The last quest of a goal for you: the original quests (WoW Forever's, ids below 80000), the
+-- one with the longest chain (Seal of Ascension has two quests by that name)
+local finalCache, finalFor = {}, nil
+local function EndgameFinal(g)
+    if not g.finals then return nil end
+    if finalFor ~= QCB.quests then finalCache, finalFor = {}, QCB.quests end
+    if finalCache[g.key] ~= nil then return finalCache[g.key] or nil end
+    local want = {}
+    for _, n in ipairs(g.finals) do want[n] = true end
+    local best, bestLen
+    for id, q in pairs(QCB.quests or {}) do
+        if id < 80000 and want[q.name] and not ns.DB.IsHidden(id) then
+            local len = #FullChain(id)
+            if not bestLen or len > bestLen then best, bestLen = id, len end
+        end
+    end
+    finalCache[g.key] = best or false
+    return best
+end
+Journey.EndgameFinal = function(key) local g = EndgameDef(key); return g and EndgameFinal(g) end
+
+-- The dungeon a quest of a chain happens in: its zone or objectives (QCB.DungeonOf), a giver or
+-- turn-in standing only inside (the Spirit of Lord Valthalak), or the items it asks for dropping
+-- mostly inside (the Tier 0 pieces for Tier 0.5)
+local function InsideOnly(list, entity)
+    for _, eid in ipairs(type(list) == "table" and list or {}) do
+        local spawns = entity and entity.spawns and entity.spawns(eid)
+        local d, out = nil, false
+        for z in pairs(type(spawns) == "table" and spawns or {}) do
+            local dd = QCB.DungeonId(z)
+            if dd then d = d or dd else out = true end
+        end
+        if d and not out then return d end
+    end
+end
+local function QuestDungeon(id)
+    local d = QCB.DungeonOf(id)
+    if d then return d end
+    local Q = ns.DB.Quest
+    local sb, fb = Q.startedBy and Q.startedBy(id), Q.finishedBy and Q.finishedBy(id)
+    d = (type(sb) == "table" and (InsideOnly(sb[1], ns.DB.Npc) or InsideOnly(sb[2], ns.DB.Object)))
+        or (type(fb) == "table" and (InsideOnly(fb[1], ns.DB.Npc) or InsideOnly(fb[2], ns.DB.Object)))
+    if d then return d end
+    local obj = Q.objectives and Q.objectives(id)
+    local count = {}
+    for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do
+        for _, n in ipairs(ns.DB.Item.npcDrops and ns.DB.Item.npcDrops(it[1]) or {}) do
+            local nd = InsideOnly({ n }, ns.DB.Npc)
+            if nd then count[nd] = (count[nd] or 0) + 1 end
+        end
+    end
+    local best
+    for dd, n in pairs(count) do if not best or n > count[best] then best = dd end end
+    return best
+end
+Journey.QuestDungeon = QuestDungeon
+
+local function HasItem(item)
+    return item and GetItemCount and (GetItemCount(item, true) or 0) > 0
+end
+
+-- Where you stand with a goal: { done, have, total, next = questId, level = level it opens,
+-- blocked = reason, dungeons = { areaId, ... }, open = raid open, final, chain }
+function Journey.EndgameStatus(key)
+    local g = type(key) == "table" and key or EndgameDef(key)
+    if not g then return nil end
+    local st = { open = not g.raid or RAID_OPEN[g.raid] == true, dungeons = {} }
+    if g.dungeon then
+        st.done = HasItem(g.item)
+        st.dungeons = { g.dungeon }
+        st.level = Journey.DungeonLevels(g.dungeon)
+        return st
+    end
+    local final = EndgameFinal(g)
+    st.final = final
+    if not final then st.blocked = "not in the quest data for your faction and class"; return st end
+    st.chain = FullChain(final)
+    st.total, st.have = #st.chain, 0
+    local seenD = {}
+    for _, id in ipairs(st.chain) do
+        if QCB.IsCompleted(id) then
+            st.have = st.have + 1
+        else
+            if not st.next then st.next = id end
+            local d = QuestDungeon(id)
+            if d and not seenD[d] then seenD[d] = true; table.insert(st.dungeons, d) end
+        end
+    end
+    st.done = QCB.IsCompleted(final) or (g.group ~= "tier" and HasItem(g.item))
+    if st.done then st.have = st.total; st.next = nil end
+    if st.next then
+        local q = QCB.quests[st.next]
+        st.level = q and q.req
+        local b, why = QCB.FindBlocker(final)
+        if b then st.blocked = why end
+    end
+    return st
+end
+
+-- Tier 0 (Dungeon Set 1): the pieces your Tier 0.5 quests ask for, where they drop (QuestieDB
+-- lists the drops because they are quest items) and whether you have them.
+-- { { item, name, dungeon, from = boss or "trash", have }, ... } by dungeon
+function Journey.Tier0Pieces()
+    local final = Journey.EndgameFinal("t05")
+    local out = {}
+    if not final then return out end
+    local seen = {}
+    -- a piece only the quests you've done asked for is handed in already: nothing to farm
+    local open = {}
+    for _, id in ipairs(FullChain(final)) do
+        if not QCB.IsCompleted(id) then
+            local obj = ns.DB.Quest.objectives and ns.DB.Quest.objectives(id)
+            for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do open[it[1]] = true end
+        end
+    end
+    for _, id in ipairs(FullChain(final)) do
+        local obj = ns.DB.Quest.objectives and ns.DB.Quest.objectives(id)
+        for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do
+            local item = it[1]
+            local equip = GetItemInfoInstant and select(4, GetItemInfoInstant(item))
+            local drops = ns.DB.Item.npcDrops and ns.DB.Item.npcDrops(item) or {}
+            -- armour only (the chain also asks for amulet pieces and ores: "INVTYPE_NON_EQUIP")
+            local cls = ns.DB.Item.class and ns.DB.Item.class(item)
+            local wearable
+            if cls then wearable = cls == 4 -- armour (QuestieDB's item class)
+            else wearable = equip == nil or (equip ~= "" and not tostring(equip):find("NON_EQUIP")) end
+            if not seen[item] and wearable and #drops > 0 then
+                seen[item] = true
+                local d, boss
+                for _, n in ipairs(drops) do
+                    local spawns = ns.DB.Npc.spawns and ns.DB.Npc.spawns(n)
+                    for z in pairs(type(spawns) == "table" and spawns or {}) do d = d or QCB.DungeonId(z) end
+                end
+                if d then
+                    if #drops == 1 then boss = ns.DB.Npc.name and ns.DB.Npc.name(drops[1]) end
+                    table.insert(out, { item = item, name = ns.DB.Item.name and ns.DB.Item.name(item) or ("item " .. item),
+                        dungeon = d, from = boss or "the dungeon's monsters",
+                        have = HasItem(item) or (IsEquippedItem and IsEquippedItem(item)) or false,
+                        handedIn = not open[item] or nil, quest = id })
+                end
+            end
+        end
+    end
+    table.sort(out, function(a, b)
+        local an, bn = QCB.DungeonName(a.dungeon) or "", QCB.DungeonName(b.dungeon) or ""
+        return an < bn or (an == bn and a.name < b.name)
+    end)
+    return out
+end
+
+function Journey.IsEndgameGoal(key) return EndgameState()[key] ~= nil end
+
+function Journey.AddEndgame(key)
+    local g = EndgameDef(key)
+    if not g then return end
+    local st = Journey.EndgameStatus(g)
+    if not st.open then QCB.Print(("%s isn't open on WoW Forever yet."):format(g.title)); return end
+    if st.done then QCB.Print(("You have it already: %s."):format(g.what)); return end
+    if g.dungeon then
+        EndgameState()[key] = { added = time() }
+        Diary("endgame", g.title)
+        if not Journey.IsDungeonGoal(g.dungeon) then Journey.AddDungeon(g.dungeon) end
+        QCB.Print(("%s: the %s drops from %s. Your journey goes to %s."):format(g.title, g.what, g.from,
+            QCB.DungeonName(g.dungeon) or QCB.ZoneName(g.dungeon)))
+        return
+    end
+    if st.blocked then QCB.Print(("%s can't go in your journey: %s."):format(g.title, st.blocked)); return end
+    -- the chain's quests inside dungeons go with those dungeons' runs
+    for _, id in ipairs(st.chain) do
+        local d = not QCB.IsCompleted(id) and QuestDungeon(id)
+        if d then
+            local dg = DungeonGoals()[d]
+            if not dg then
+                dg = { added = time(), quests = {}, endgame = true }
+                DungeonGoals()[d] = dg
+            end
+            dg.quests = dg.quests or {}
+            local has = false
+            for _, x in ipairs(dg.quests) do if x == id then has = true end end
+            if not has then table.insert(dg.quests, id) end
+        end
+    end
+    EndgameState()[key] = { added = time(), final = st.final }
+    Diary("endgame", ("%s: %d quests"):format(g.title, st.total - st.have))
+    Journey.AddGoal(st.final, "fits")
+end
+
+function Journey.RemoveEndgame(key)
+    local g, e = EndgameDef(key), EndgameState()[key]
+    if not (g and e) then return end
+    EndgameState()[key] = nil
+    Diary("endgame removed", g.title)
+    if g.dungeon then Journey.RemoveDungeon(g.dungeon); return end
+    if e.final then
+        local inChain = {}
+        for _, id in ipairs(FullChain(e.final)) do inChain[id] = true end
+        for d, dg in pairs(DungeonGoals()) do
+            if dg.endgame and type(dg.quests) == "table" then
+                local keep = {}
+                for _, id in ipairs(dg.quests) do if not inChain[id] then table.insert(keep, id) end end
+                dg.quests = keep
+                if #keep == 0 then DungeonGoals()[d] = nil end
+            end
+        end
+        if Journey.IsGoal(e.final) then Journey.RemoveGoal(e.final) end
+        if Journey.plan then
+            for id in pairs(inChain) do
+                if not QCB.IsOnQuest(id) then RemoveQuest(id) end
+            end
+        end
+    end
+    if Journey.IsActive() then Journey.Extend("endgame removed: " .. g.title) end
+end
+
+-- Every quest in the chains of your endgame goals: you do these with a group, so an elite in one
+-- (Emberstrife for the Seal of Ascension) doesn't leave it out
+function Journey.EndgameQuestSet()
+    local set
+    for _, e in pairs(EndgameState()) do
+        if e.final then
+            for _, id in ipairs(FullChain(e.final)) do set = set or {}; set[id] = true end
+        end
+    end
+    -- reward goals in a dungeon: you go with a group, so elites on their way are fine too
+    for qid in pairs(Goals()) do
+        if Journey.GoalDungeon(qid) then
+            for _, id in ipairs(QCB.UnlockPath(qid) or { qid }) do set = set or {}; set[id] = true end
+        end
+    end
+    return set
+end
+
+-- An endgame goal you've finished (the key in your bags, the chain done) leaves your goals
+function Journey.PruneEndgame()
+    for key, e in pairs(EndgameState()) do
+        local st = Journey.EndgameStatus(key)
+        if st and st.done then
+            EndgameState()[key] = nil
+            if e.final then Goals()[e.final] = nil end
+            local g = EndgameDef(key)
+            if g and g.dungeon then DungeonGoals()[g.dungeon] = nil end
+            Diary("endgame done", g and g.title or tostring(key))
+        end
+    end
+end
+
 -- The quests your goals need, in order: each goal's path that isn't done yet
+-- The quests before a goal from the quest data alone, earliest first: the way to a goal you chose
+-- when the game's answer says no for now (a quest giver who "didn't offer it" may only have been
+-- hidden, like Magistrate Marduke without the Spectral Essence)
+local function PathFromData(qid)
+    local out, seen = {}, {}
+    local function visit(id, depth)
+        if seen[id] or depth > 60 or QCB.IsCompleted(id) then return end
+        seen[id] = true
+        local q = QCB.quests[id]
+        for _, pq in ipairs(q and q.preGroup or {}) do visit(pq, depth + 1) end
+        if q and q.preSingle then
+            local any = false
+            for _, pq in ipairs(q.preSingle) do if QCB.IsCompleted(pq) then any = true end end
+            if not any then visit(q.preSingle[1], depth + 1) end
+        end
+        table.insert(out, id)
+    end
+    visit(qid, 0)
+    return out
+end
+
+-- Is this quest on the way to one of your goals (from the quest data)? For DB.CanTake.
+local needsCache, needsKey = {}, nil
+function QCB.GoalNeeds(id)
+    local sum = 0 -- (goals added or removed: a new key too)
+    for g in pairs(State().goals or {}) do sum = sum + g end
+    local key = QCB.statusEpoch .. ":" .. sum
+    if key ~= needsKey then
+        needsKey, needsCache = key, {}
+        for g in pairs(State().goals or {}) do
+            for _, q in ipairs(PathFromData(g)) do needsCache[q] = true end
+        end
+    end
+    return needsCache[id] == true
+end
+
 function Journey.GoalQuests()
     local out, seen = {}, {}
+    Journey.PruneEndgame()
+    for d in pairs(DungeonGoals()) do
+        for _, qid in ipairs(GoalDungeonQuests(d)) do
+            for _, id in ipairs(QCB.UnlockPath(qid) or { qid }) do
+                if not seen[id] and not QCB.IsCompleted(id) then seen[id] = true; table.insert(out, id) end
+            end
+        end
+    end
     for qid in pairs(Goals()) do
         if QCB.IsCompleted(qid) then
             Goals()[qid] = nil
         else
-            for _, id in ipairs(QCB.UnlockPath(qid) or { qid }) do
+            for _, id in ipairs(QCB.UnlockPath(qid) or PathFromData(qid)) do
                 if not seen[id] and not QCB.IsCompleted(id) then seen[id] = true; table.insert(out, id) end
             end
         end
@@ -1464,7 +2579,7 @@ function Journey.AddGoal(questId, mode, itemId)
         for _, id in ipairs(QCB.UnlockPath(questId) or { questId }) do
             if not QCB.IsCompleted(id) then table.insert(ids, id) end
         end
-        local ok, steps, excl = pcall(QCB.ZoneGuide.PlanSteps, ids)
+        local ok, steps, excl = pcall(QCB.ZoneGuide.PlanSteps, ids, { dungeons = Journey.DungeonQuestSet() })
         -- left out (an elite you'd need a group for...): say why, and list it with the reason
         if ok and Journey.plan and type(excl) == "table" then
             Journey.plan.excluded = Journey.plan.excluded or {}
@@ -1491,7 +2606,10 @@ function Journey.AddGoal(questId, mode, itemId)
             Journey.Update()
         end
     else
-        Journey.Extend("goal " .. QCB.QuestName(questId))
+        -- you added it yourself: the steps not done yet are planned again with it, from where you
+        -- stand (the next steps are only kept for automatic updates; an Eastern Plaguelands goal
+        -- added in Eastern Plaguelands came after a trip west to Scholomance)
+        Journey.Extend("goal " .. QCB.QuestName(questId), 0)
     end
     local item = itemId and ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemId)) or ("item " .. itemId))
     QCB.Print(("Added to your journey: %s%s%s."):format(QCB.QuestName(questId), item and (" for " .. item) or "",
@@ -1501,7 +2619,109 @@ end
 function Journey.RemoveGoal(questId)
     Goals()[questId] = nil
     Diary("goal removed", QCB.QuestName(questId))
+    -- its quests leave the route too, unless you have them or another goal needs them
+    if Journey.plan then
+        local keep = {}
+        for _, id in ipairs(Journey.GoalQuests()) do keep[id] = true end
+        for _, id in ipairs(QCB.UnlockPath(questId) or { questId }) do
+            if not keep[id] and not QCB.IsOnQuest(id) then RemoveQuest(id) end
+        end
+    end
     Journey.Update()
+    Save()
+end
+
+-- Start over: take out everything you added (goals, dungeons, endgame goals, farm runs, zones,
+-- your quest log at the top level) and plan again from where you stand. Quests you left out stay
+-- out ("Put back" brings them back); the wish list stays.
+function Journey.StartOver()
+    local st = State()
+    st.goals, st.dungeons, st.endgame, st.farm, st.focus, st.useLog = {}, {}, {}, {}, nil, nil
+    st.grindFlip = nil
+    Diary("start over", "")
+    if Journey.IsActive() then Journey.Replan("start over") else Journey.Start() end
+end
+----------------------------------------------------------------------------------------------
+-- Wish list: rewards you ticked on the Quest rewards page. "Make my journey" adds them all as
+-- goals at once, so the route is planned for the whole set (dungeon runs, chains back and forth).
+--  State().wish[questId] = itemId
+----------------------------------------------------------------------------------------------
+
+local function Wish()
+    local s = State()
+    s.wish = s.wish or {}
+    for qid in pairs(s.wish) do
+        if QCB.IsCompleted(qid) or Goals()[qid] then s.wish[qid] = nil end
+    end
+    return s.wish
+end
+Journey.Wish = Wish
+
+function Journey.IsWished(questId) return questId ~= nil and State().wish ~= nil and State().wish[questId] ~= nil end
+
+function Journey.ToggleWish(questId, itemId)
+    local w = Wish()
+    if w[questId] then w[questId] = nil else w[questId] = itemId or true end
+end
+
+function Journey.ClearWish() State().wish = {} end
+
+-- What the wish list takes: count, item names, quests to do, dungeons and zones on the way
+function Journey.WishSummary()
+    local out = { count = 0, quests = 0, dungeons = {}, zones = {}, names = "" }
+    local names, seenQ, seenD, seenZ = {}, {}, {}, {}
+    for qid, itemId in pairs(Wish()) do
+        out.count = out.count + 1
+        if type(itemId) == "number" then
+            local n = (C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(itemId))
+                or (QCB.Rewards and QCB.Rewards.ItemDisplay(itemId))
+            if n then table.insert(names, n) end
+        end
+        for _, id in ipairs(QCB.UnlockPath(qid) or { qid }) do
+            if not seenQ[id] and not QCB.IsCompleted(id) then
+                seenQ[id] = true
+                out.quests = out.quests + 1
+                local d = QCB.DungeonOf(id)
+                if d then
+                    if not seenD[d] then seenD[d] = true; table.insert(out.dungeons, QCB.DungeonName(d) or QCB.ZoneName(d)) end
+                else
+                    local q = QCB.quests[id]
+                    local z = q and q.zone and (QCB.ParentZone(q.zone) or q.zone)
+                    if z and not QCB.IsDungeon(z) and not seenZ[z] then seenZ[z] = true; table.insert(out.zones, QCB.ZoneName(z)) end
+                end
+            end
+        end
+    end
+    table.sort(names); table.sort(out.dungeons); table.sort(out.zones)
+    if #out.zones > 4 then
+        local more = #out.zones - 3
+        out.zones = { out.zones[1], out.zones[2], out.zones[3], ("%d more zones"):format(more) }
+    end
+    out.names = table.concat(names, ", ")
+    return out
+end
+
+-- Every reward on the wish list becomes a goal; the journey is planned once for all of them
+function Journey.MakeWishJourney()
+    local added, cant = {}, {}
+    for qid, itemId in pairs(Wish()) do
+        if QCB.UnlockPath(qid) then
+            State().skipped[qid] = nil
+            Goals()[qid] = { mode = "fits", item = type(itemId) == "number" and itemId or nil, added = time() }
+            table.insert(added, QCB.QuestName(qid))
+        else
+            table.insert(cant, QCB.QuestName(qid))
+        end
+    end
+    State().wish = {}
+    if #added == 0 then
+        if #cant > 0 then QCB.Print(("Can't be unlocked from here: %s."):format(table.concat(cant, ", "))) end
+        return
+    end
+    Diary("goal", ("wish list: %s"):format(table.concat(added, ", ")))
+    if not Journey.IsActive() then Journey.Start() else Journey.Extend("wish list") end
+    QCB.Print(("Added to your journey: %s."):format(table.concat(added, ", ")))
+    if #cant > 0 then QCB.Print(("Can't be unlocked from here: %s."):format(table.concat(cant, ", "))) end
 end
 
 -- Text for a step, plus the progress of its objectives
@@ -1525,6 +2745,17 @@ function Journey.StepText(s)
                 if not o.finished and o.text and o.text ~= "" then progress = o.text; break end
             end
         end
+        if s.dungeon and s.group then
+            -- inside a dungeon you chose: say where, and that it needs a group
+            local dn = QCB.DungeonName(s.dungeon) or QCB.ZoneName(s.dungeon)
+            return ("|cffff9a3a%s|r (group): %s  |cff9c8f76%s|r"):format(dn, progress or s.text
+                or (s.mobs and #s.mobs > 0 and ("kill " .. table.concat(s.mobs, ", "))) or "objectives", QCB.QuestName(s.quest))
+        end
+        if s.group then
+            -- elites on the way to a dungeon you chose
+            return ("|cffff9a3aGroup|r: %s  |cff9c8f76%s|r"):format(progress or s.text
+                or (s.mobs and #s.mobs > 0 and ("kill " .. table.concat(s.mobs, ", "))) or "objectives", QCB.QuestName(s.quest))
+        end
         if progress then return ("%s  |cff9c8f76%s|r"):format(progress, QCB.QuestName(s.quest)) end
         if s.mobs and #s.mobs > 0 then
             return ("Kill |cffff7060%s|r  |cff9c8f76%s|r"):format(table.concat(s.mobs, ", "), QCB.QuestName(s.quest))
@@ -1544,6 +2775,8 @@ function Journey.StepText(s)
         return ("Train new spells at %s  |cff9c8f76level %d|r"):format(s.who or "your class trainer", s.level)
     elseif s.kind == "level" then
         return ("Reach level %d  |cff9c8f76kill mobs on the way|r"):format(s.level)
+    elseif s.kind == "farm" then
+        return "|cffff9a3aGroup|r: " .. Journey.FarmText(s)
     end
     return "?"
 end
@@ -1651,6 +2884,8 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
             if not Journey.plan then return end
             Journey.plan.exhausted = nil
             Journey.Diary("level up", tostring(level))
+            -- the top level: the levelling route is done; from here the journey holds what you choose
+            if Journey.Manual() and not Journey.plan.manual then Journey.Replan("top level"); return end
             Journey.Extend("level " .. tostring(level))
         end)
         return
@@ -1667,6 +2902,17 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
             C_Timer.After(0.5, function()
                 if Journey.FitEarly(id) then Journey.Update() end
             end)
+        end
+        -- a quest the route had dropped (or that a goal waits for), now in your log: plan it again
+        local planned = false
+        for _, s in ipairs(Journey.plan.steps) do if s.quest == id and not s.done then planned = true; break end end
+        if not planned and id then
+            local wanted = false
+            for _, g in ipairs(Journey.GoalQuests()) do if g == id then wanted = true; break end end
+            for _, e in ipairs(Journey.plan.excluded or {}) do if e.id == id then wanted = true end end
+            if wanted then
+                C_Timer.After(0.5, function() Journey.Extend("picked up " .. QCB.QuestName(id)) end)
+            end
         end
     end
     if event == "QUEST_LOG_UPDATE" then

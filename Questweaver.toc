@@ -2,11 +2,11 @@
 ## Title: |TInterface\AddOns\Questweaver\Media\icon:16:16|t Questweaver
 ## Notes: A personal journey guide from any level, quest chains per zone as a diagram, your progress, where to pick up what you missed, quest search, which quest items you still need, RestedXP catch-up guides and zone guides. Quest data from QuestieDB.
 ## Author: gr55nh0rn
-## Version: 5.13.0
+## Version: 5.14.0
 ## Category: Quests
 ## IconTexture: Interface\AddOns\Questweaver\Media\icon
 ## Dependencies: QuestieDB
-## OptionalDeps: TomTom, RXPGuides, Questie
+## OptionalDeps: TomTom, RXPGuides, Questie, EllesmereUI
 ## SavedVariables: QuestweaverDB
 ## X-Curse-Project-ID: 1833538
 ## X-Wago-ID: 96EXovNg
@@ -17,6 +17,7 @@ Data\Pockets.lua
 Data\Notes.lua
 DB.lua
 Core.lua
+Skin.lua
 Diagram.lua
 UI.lua
 Guide.lua

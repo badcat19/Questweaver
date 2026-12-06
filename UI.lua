@@ -49,6 +49,16 @@ end
 -- Shared: Wowhead popup and quest tooltip
 ----------------------------------------------------------------------------------------------
 
+StaticPopupDialogs["QUESTWEAVER_START_OVER"] = {
+    text = "Start your journey over?\n\nEverything you added (goals, dungeons, endgame goals, zones) is taken out and your journey is planned again from where you are. Your quests stay in your quest log.",
+    button1 = YES or "Yes",
+    button2 = NO or "No",
+    OnAccept = function() if QCB.Journey then QCB.Journey.StartOver(); QCB.Refresh() end end,
+    timeout = 0,
+    whileDead = true,
+    hideOnEscape = true,
+}
+
 StaticPopupDialogs["QUESTWEAVER_WOWHEAD"] = {
     text = "Wowhead link (Ctrl+C to copy):",
     button1 = OKAY or "OK",
@@ -87,6 +97,186 @@ function QCB.AddToJourney(id)
         J.AddGoal(id, IsShiftKeyDown() and "next" or "fits")
     end
     QCB.Refresh()
+end
+
+-- Add quests as goals (skipping done ones); says how many went in
+local function AddGoals(ids, itemId)
+    local J = QCB.Journey
+    for _, g in ipairs(ids) do
+        if not QCB.IsCompleted(g) then J.AddGoal(g, "fits", itemId) end
+    end
+    QCB.Refresh()
+end
+
+-- Right-click menu on a quest (chains, search, diagram): this quest, its whole chain, or one of
+-- the chain's rewards. The "Add to journey" button on a chain opens it too (chain and rewards).
+local qmenu
+local function QuestMenuFrame()
+    if qmenu then return qmenu end
+    local m = CreateFrame("Frame", "QuestweaverQuestMenu", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    m:SetFrameStrata("DIALOG")
+    m:EnableMouse(true)
+    m:SetClampedToScreen(true)
+    m:Hide()
+    if m.SetBackdrop then
+        m:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            edgeSize = 12, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
+        m:SetBackdropColor(0.05, 0.04, 0.03, 0.96)
+        m:SetBackdropBorderColor(0.8, 0.63, 0.27, 1)
+    end
+    m.title = m:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    m.title:SetPoint("TOPLEFT", 8, -7)
+    m.title:SetJustifyH("LEFT")
+    m.title:SetWordWrap(false)
+    m.buttons = {}
+    m:SetScript("OnShow", function(self) self.shownAt = GetTime() end)
+    if m.RegisterEvent and pcall(m.RegisterEvent, m, "GLOBAL_MOUSE_DOWN") then
+        m:SetScript("OnEvent", function(self)
+            if self:IsShown() and GetTime() - (self.shownAt or 0) > 0.2 and not self:IsMouseOver() then self:Hide() end
+        end)
+    end
+    m:SetScript("OnUpdate", function(self)
+        if GetTime() - (self.shownAt or 0) > 0.2 and (IsMouseButtonDown("LeftButton") or IsMouseButtonDown("RightButton"))
+            and not self:IsMouseOver() then
+            self:Hide()
+        end
+    end)
+    table.insert(UISpecialFrames, "QuestweaverQuestMenu")
+    qmenu = m
+    return m
+end
+
+local function MenuButton(m, i)
+    local b = m.buttons[i]
+    if b then return b end
+    b = CreateFrame("Button", nil, m)
+    b:SetHeight(20)
+    b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetSize(16, 16)
+    b.icon:SetPoint("LEFT", 4, 0)
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    b.text:SetJustifyH("LEFT")
+    b.text:SetWordWrap(false)
+    b:SetScript("OnClick", function(self)
+        m:Hide()
+        if self.run then self.run() end
+    end)
+    b:SetScript("OnEnter", function(self)
+        if not self.itemId then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetItemByID(self.itemId)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    m.buttons[i] = b
+    return b
+end
+
+function QCB.ShowQuestMenu(id, anchor, chain)
+    local J = QCB.Journey
+    if not (J and id) then return end
+    if not QCB.UseJourney() then
+        QCB.Print("Switch \"Level with\" to Journey in the options to add quests to a journey.")
+        return
+    end
+    local items = {}
+    local done = QCB.IsCompleted(id) or QCB.Status(id) == ST.SKIPPED
+    local list, ends
+    if chain then
+        -- the whole chain: from every quest that starts it
+        list, ends = chain.quests, {}
+        local seen = {}
+        local inChain, later = {}, {}
+        for _, c in ipairs(chain.quests) do inChain[c] = true end
+        for _, c in ipairs(chain.quests) do
+            local cq = QCB.quests[c]
+            for _, l in ipairs({ cq.preGroup or {}, cq.preSingle or {} }) do
+                for _, pq in ipairs(l) do if inChain[pq] then later[c] = true end end
+            end
+            if cq.next and cq.next ~= c then later[cq.next] = true end
+        end
+        for _, c in ipairs(chain.quests) do
+            if not later[c] then
+                local _, e = QCB.ChainFrom(c)
+                for _, x in ipairs(e) do if not seen[x] then seen[x] = true; ends[#ends + 1] = x end end
+            end
+        end
+    else
+        if J.PlannedStep and J.PlannedStep(id) then
+            items[#items + 1] = { text = "Do this next", run = function() QCB.AddToJourney(id) end }
+        elseif not done and not (J.IsGoal and J.IsGoal(id)) then
+            items[#items + 1] = { text = "Add this quest", run = function() AddGoals({ id }) end }
+        end
+        list, ends = QCB.ChainFrom(id)
+    end
+    local openEnds = {}
+    for _, e in ipairs(ends) do
+        if (chain or e ~= id) and not QCB.IsCompleted(e) and not (J.IsGoal and J.IsGoal(e)) then
+            openEnds[#openEnds + 1] = e
+        end
+    end
+    if #openEnds > 0 then
+        local left = 0
+        for _, c in ipairs(list) do if not QCB.IsCompleted(c) then left = left + 1 end end
+        items[#items + 1] = { text = ("Add the whole chain (%d quests)"):format(left),
+                              run = function() AddGoals(openEnds) end }
+    end
+    local gear = QCB.Rewards and QCB.Rewards.GearOf and QCB.Rewards.GearOf(list) or {}
+    local shown = 0
+    for _, g in ipairs(gear) do
+        if shown < 8 and not QCB.IsCompleted(g.questId) and QCB.Status(g.questId) ~= ST.SKIPPED
+            and not (J.IsGoal and J.IsGoal(g.questId)) then
+            shown = shown + 1
+            local name, _, quality = QCB.Rewards.ItemDisplay(g.itemId)
+            local color = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+            local label = (color and color.hex or "") .. name .. (color and "|r" or "")
+            if g.questId ~= id then
+                label = label .. " |cff9d9d9d(" .. QCB.QuestName(g.questId) .. ")|r"
+            end
+            items[#items + 1] = { text = "Get " .. label, icon = g.icon, itemId = g.itemId,
+                                  run = function() AddGoals({ g.questId }, g.itemId) end }
+        end
+    end
+    if #items == 0 then
+        if chain or QCB.IsCompleted(id) then
+            QCB.Print(chain and ("%s: all of it is done or already in your journey."):format(chain.title)
+                or ("You've already done %s."):format(QCB.QuestName(id)))
+        else
+            QCB.Print(("%s is already in your journey."):format(QCB.QuestName(id)))
+        end
+        return
+    end
+    local m = QuestMenuFrame()
+    m.title:SetText(GOLD .. (chain and chain.title or QCB.QuestName(id)) .. "|r")
+    local width = m.title:GetStringWidth() + 16
+    for i, it in ipairs(items) do
+        local b = MenuButton(m, i)
+        b.run, b.itemId = it.run, it.itemId
+        b.icon:SetShown(it.icon ~= nil)
+        if it.icon then b.icon:SetTexture(it.icon) end
+        b.text:ClearAllPoints()
+        b.text:SetPoint("LEFT", it.icon and 24 or 4, 0)
+        b.text:SetText(it.text)
+        width = math.max(width, b.text:GetStringWidth() + (it.icon and 24 or 4) + 20)
+        b:ClearAllPoints()
+        b:SetPoint("TOPLEFT", 6, -6 - i * 21)
+        b:Show()
+    end
+    for i = #items + 1, #m.buttons do m.buttons[i]:Hide() end
+    width = math.min(math.max(width, 180), 420)
+    for i = 1, #items do m.buttons[i]:SetWidth(width - 12); m.buttons[i].text:SetPoint("RIGHT", -4, 0) end
+    m.title:SetWidth(width - 16)
+    m:SetSize(width, 14 + (#items + 1) * 21)
+    m:ClearAllPoints()
+    if anchor then
+        m:SetPoint("TOPRIGHT", anchor, "BOTTOMRIGHT", 0, -2)
+    else
+        local x, y = GetCursorPosition()
+        local scale = UIParent:GetEffectiveScale()
+        m:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", x / scale, y / scale)
+    end
+    m:Show()
 end
 
 -- The journey's view of a quest, for tooltips
@@ -135,17 +325,15 @@ function QCB.ShowQuestTooltip(owner, id, clickHints)
     if q.zone and QCB.db and q.zone ~= QCB.db.lastZone then
         GameTooltip:AddLine("Zone: " .. QCB.ZoneName(q.zone), 0.8, 0.8, 0.8)
     end
-    if QCB.Guide and QCB.Guide.IsGuideQuest(id) then
+    if QCB.Guide and QCB.UseRXP() and QCB.Guide.IsGuideQuest(id) then
         GameTooltip:AddLine("Part of your current RestedXP guide", 0.4, 1, 0.4)
     end
     local jl, jr, jg, jb = JourneyTipLine(id)
     if jl then GameTooltip:AddLine(jl, jr, jg, jb) end
     GameTooltip:AddLine(" ")
     if clickHints then GameTooltip:AddLine("Click: show quest giver on map", 0.5, 0.5, 0.5) end
-    local st = QCB.Status(id)
-    if QCB.Journey and QCB.UseJourney() and st ~= ST.DONE and st ~= ST.SKIPPED and not (QCB.Journey.IsGoal and QCB.Journey.IsGoal(id)) then
-        GameTooltip:AddLine((QCB.Journey.PlannedStep and QCB.Journey.PlannedStep(id)) and "Right-click: do it next in your journey"
-            or "Right-click: add to your journey (Shift: do it next)", 0.5, 0.5, 0.5)
+    if QCB.Journey and QCB.UseJourney() then
+        GameTooltip:AddLine("Right-click: add to your journey", 0.5, 0.5, 0.5)
     end
     GameTooltip:AddLine("Shift-click: Wowhead link", 0.5, 0.5, 0.5)
     GameTooltip:Show()
@@ -577,6 +765,7 @@ local function RailView()
     if z == "rewards" then return "rewards" end
     if z == "guide" then return "guide" end
     if z == "journey" then return "journey" end
+    if z == "endgame" then return "endgame" end
     return "chains"
 end
 local RAIL = {
@@ -584,6 +773,12 @@ local RAIL = {
       click = function()
           if searchBox then searchBox:SetText(""); searchBox:ClearFocus() end
           QCB.db.lastZone = "journey"
+          QCB.Refresh(true)
+      end },
+    { id = "endgame", icon = "Interface\\Icons\\INV_Misc_Key_14", label = "Endgame", tip = "Keys, attunements, Tier 0 and Tier 0.5: what you have done, what comes next, and + Journey to plan it.",
+      click = function()
+          if searchBox then searchBox:SetText(""); searchBox:ClearFocus() end
+          QCB.db.lastZone = "endgame"
           QCB.Refresh(true)
       end },
     { id = "chains", icon = "Interface\\Icons\\INV_Misc_Book_09", label = "Quest chains", tip = "Quest chains of a zone.",
@@ -734,6 +929,23 @@ local chainRows = Pool(function()
     b.right:SetWidth(CONTENT_W * 0.40)
     b.right:SetJustifyH("RIGHT")
     b.right:SetWordWrap(false)
+    -- "Add to journey": the whole chain or one of its rewards
+    b.add = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
+    b.add:SetSize(110, 20)
+    b.add:SetPoint("RIGHT", -4, 0)
+    b.add:SetText("Add to journey")
+    b.add:Hide()
+    b.add:SetScript("OnClick", function(self)
+        local c = self:GetParent().chainRef
+        if c then QCB.ShowQuestMenu(c.key, self, c) end
+    end)
+    b.add:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Add this chain, or one of its rewards, to your journey.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    b.add:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     return b
 end)
 
@@ -770,7 +982,7 @@ local questRows = Pool(function()
     r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     r:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
-            QCB.AddToJourney(self.questId)
+            QCB.ShowQuestMenu(self.questId)
         elseif IsShiftKeyDown() then
             QCB.ShowWowhead(self.questId)
         elseif self.openChain then
@@ -817,8 +1029,8 @@ local function FillQuestRow(row, id, stepText)
     -- on your journey: a small orange mark (a goal gets "goal")
     local J = QCB.UseJourney() and QCB.Journey
     local jmark = ""
-    if J and J.IsGoal and J.IsGoal(id) then jmark = " |cffffb040<> goal|r"
-    elseif J and J.PlannedStep and J.PlannedStep(id) then jmark = " |cffffb040<> journey|r" end
+    if J and J.IsGoal and J.IsGoal(id) then jmark = " |cffffb040(goal)|r"
+    elseif J and J.PlannedStep and J.PlannedStep(id) then jmark = " |cffffb040(journey)|r" end
     row.name:SetText(("%s%s[%d] %s|r%s%s%s"):format(stepText or "", LevelColor(q.level), q.level, q.name, optional, jmark, zoneNote))
     local s = QCB.Status(id)
     if s == ST.DONE or s == ST.SKIPPED then
@@ -841,6 +1053,7 @@ local GUIDE_VIEW = "guide"
 local ITEMS_VIEW = "bags"
 local REWARDS_VIEW = "rewards"
 local JOURNEY_VIEW = "journey"
+local ENDGAME_VIEW = "endgame"
 
 ----------------------------------------------------------------------------------------------
 -- Search view
@@ -926,8 +1139,22 @@ local function LayoutZones()
         y = y + 22
     end
 
+    -- Endgame: keys, attunements, Tier 0 and 0.5 (from level 50, when they start to matter)
+    if QCB.Journey and QCB.Journey.ENDGAME and (UnitLevel("player") or 0) >= 50 then
+        local b = zoneRows:Get()
+        b:SetPoint("TOPLEFT", 0, -y)
+        b:EnableMouse(true)
+        b.text:SetText(GOLD .. "Endgame|r |cff808080(keys, Tier 0.5)|r")
+        b.sel:SetShown(QCB.db.lastZone == ENDGAME_VIEW)
+        b:SetScript("OnClick", function()
+            QCB.db.lastZone = ENDGAME_VIEW
+            QCB.Refresh(true)
+        end)
+        y = y + 22
+    end
+
     -- RestedXP guide plan entry at the top
-    if QCB.Guide and QCB.Guide.HasGuide() then
+    if QCB.Guide and QCB.Guide.HasGuide() and QCB.UseRXP() then
         local h = zoneRows:Get()
         h:SetPoint("TOPLEFT", 0, -y)
         h.text:SetText(GOLD .. "RestedXP guide|r")
@@ -1260,6 +1487,107 @@ local chipButtons = Pool(function()
     return b
 end)
 
+-- Square icon buttons for the Slot and Stat filters: grey when off, in color with a gold edge
+-- when on, the name in the tooltip
+local ICON_CHIP = 28
+local iconChips = Pool(function()
+    local b = CreateFrame("Button", nil, mainChild, BackdropTemplateMixin and "BackdropTemplate" or nil)
+    b:SetSize(ICON_CHIP, ICON_CHIP)
+    if b.SetBackdrop then
+        b:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8X8", edgeFile = "Interface\\Buttons\\WHITE8X8", edgeSize = 1 })
+        b:SetBackdropColor(0, 0, 0, 0.6)
+    end
+    b.icon = b:CreateTexture(nil, "ARTWORK")
+    b.icon:SetPoint("TOPLEFT", 2, -2)
+    b.icon:SetPoint("BOTTOMRIGHT", -2, 2)
+    b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.text:SetPoint("BOTTOM", 0, 1)
+    local font = b.text:GetFont()
+    if font then b.text:SetFont(font, 9, "OUTLINE") end
+    local hl = b:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetTexture("Interface\\Buttons\\ButtonHilight-Square")
+    hl:SetBlendMode("ADD")
+    hl:SetAllPoints(b.icon)
+    -- off: grey; on: color and a gold edge; under the mouse: color and a light edge
+    function b:Paint(hover)
+        local on, lit = self.selected, self.selected or hover
+        self.icon:SetDesaturated(not lit)
+        self.icon:SetAlpha(lit and 1 or 0.6)
+        self.text:SetTextColor(on and 1 or (hover and 1 or 0.8), on and 0.82 or (hover and 1 or 0.8), on and 0 or (hover and 1 or 0.8))
+        if self.SetBackdropBorderColor then
+            if on then self:SetBackdropBorderColor(1, 0.82, 0, 1)
+            elseif hover then self:SetBackdropBorderColor(1, 0.9, 0.6, 0.9)
+            else self:SetBackdropBorderColor(0.3, 0.3, 0.3, 1) end
+        end
+    end
+    b:SetScript("OnLeave", function(self) self:Paint(false); GameTooltip:Hide() end)
+    return b
+end)
+
+local SLOT_ICONS = {
+    head = "INV_Helmet_03", neck = "INV_Jewelry_Necklace_07", shoulder = "INV_Shoulder_02",
+    back = "INV_Misc_Cape_01", chest = "INV_Chest_Chain_05", wrist = "INV_Bracer_07",
+    hands = "INV_Gauntlets_04", waist = "INV_Belt_03", legs = "INV_Pants_03", feet = "INV_Boots_05",
+    ring = "INV_Jewelry_Ring_03", trinket = "INV_Jewelry_Talisman_07", onehand = "INV_Sword_04",
+    twohand = "INV_Axe_09", offhand = "INV_Misc_Book_09", shield = "INV_Shield_04",
+    ranged = "INV_Weapon_Bow_07",
+}
+local STAT_ICONS = {
+    sta = "Spell_Holy_WordFortitude", str = "Spell_Nature_Strength", agi = "Ability_Rogue_Sprint",
+    int = "Spell_Holy_MagicalSentry", spi = "Spell_Holy_DivineSpirit", heal = "Spell_Holy_FlashHeal",
+    spell = "Spell_Fire_FlameBolt", mp5 = "Spell_Nature_ManaRegenTotem", ap = "Ability_Warrior_BattleShout",
+    hit = "Ability_Marksmanship", crit = "Ability_CriticalStrike", def = "Ability_Defend",
+    armor = "INV_Chest_Plate06",
+}
+local STAT_SHORT = { sta = "Sta", str = "Str", agi = "Agi", int = "Int", spi = "Spi", heal = "Heal",
+    spell = "Spell", mp5 = "Mp5", ap = "AP", hit = "Hit", crit = "Crit", def = "Def", armor = "Arm" }
+
+local chipLabels = Pool(function()
+    local fs = mainChild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    fs:SetJustifyH("LEFT")
+    return fs
+end)
+
+-- The wish list bar on the rewards page: what you ticked, what it takes, one button
+local wishBar
+local function WishBar()
+    if wishBar then return wishBar end
+    local b = CreateFrame("Frame", nil, mainChild)
+    b:SetSize(CONTENT_W - 4, 44)
+    b.bg = b:CreateTexture(nil, "BACKGROUND")
+    b.bg:SetAllPoints()
+    b.bg:SetColorTexture(1, 0.82, 0, 0.08)
+    b.title = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    b.title:SetPoint("TOPLEFT", 8, -6)
+    b.title:SetPoint("RIGHT", -190, 0)
+    b.title:SetJustifyH("LEFT")
+    b.sub = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    b.sub:SetPoint("BOTTOMLEFT", 8, 7)
+    b.sub:SetPoint("RIGHT", -190, 0)
+    b.sub:SetJustifyH("LEFT")
+    b.sub:SetWordWrap(false)
+    b.clear = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
+    b.clear:SetSize(56, 22)
+    b.clear:SetPoint("RIGHT", -6, 0)
+    b.clear:SetText("Clear")
+    b.clear:SetScript("OnClick", function() QCB.Journey.ClearWish(); QCB.Refresh() end)
+    b.make = CreateFrame("Button", nil, b, "UIPanelButtonTemplate")
+    b.make:SetSize(122, 22)
+    b.make:SetPoint("RIGHT", b.clear, "LEFT", -4, 0)
+    b.make:SetText("Make my journey")
+    b.make:SetScript("OnClick", function() QCB.Journey.MakeWishJourney(); QCB.Refresh() end)
+    b.make:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Make my journey", 1, 0.82, 0)
+        GameTooltip:AddLine("Adds every reward on your wish list to your journey, with the quests each one needs first, in one route.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    b.make:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    wishBar = b
+    return b
+end
+
 local rewardRows = Pool(function()
     local r = CreateFrame("Button", nil, mainChild)
     r:SetSize(CONTENT_W - 4, 36)
@@ -1301,6 +1629,24 @@ local rewardRows = Pool(function()
         GameTooltip:Show()
     end)
     r.guide:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r.want = CreateFrame("CheckButton", nil, r, "UICheckButtonTemplate")
+    r.want:SetSize(24, 24)
+    r.want:SetPoint("RIGHT", r.guide, "LEFT", -40, 0)
+    r.want.label = r.want:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.want.label:SetPoint("LEFT", r.want, "RIGHT", 0, 1)
+    r.want.label:SetText("Want")
+    r.want:SetScript("OnClick", function(self)
+        local p = self:GetParent()
+        if QCB.Journey and p.questId then QCB.Journey.ToggleWish(p.questId, p.itemId) end
+        QCB.Refresh()
+    end)
+    r.want:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine("Wish list", 1, 0.82, 0)
+        GameTooltip:AddLine("Tick the rewards you want, then \"Make my journey\" at the top plans them all in one route.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    r.want:SetScript("OnLeave", function() GameTooltip:Hide() end)
     r.journey = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
     r.journey:SetSize(78, 20)
     r.journey:SetPoint("RIGHT", r.guide, "LEFT", -2, 0)
@@ -1354,21 +1700,24 @@ local rewardRows = Pool(function()
     return r
 end)
 
-QCB.rewardFilter = { kind = "upgrades", usable = true, hideDone = true, canGet = true, level = "any", sort = "best" }
+QCB.rewardFilter = { kind = "upgrades", usable = true, hideDone = true, canGet = true, level = "any", sort = "best",
+    slots = {}, stats = {} }
 
 local function LayoutRewards()
     zoneTitle:SetText("Quest rewards")
     local R = QCB.Rewards
     if not R then summary:SetText(""); mainChild:SetHeight(1); return end
     local flt = QCB.rewardFilter
-    local list, subs, cantGet = R.List(flt)
+    flt.slots, flt.stats = flt.slots or {}, flt.stats or {}
+    if flt.kind == "weapon" or flt.kind == "armor" or flt.kind == "jewelry" then flt.kind = "all" end
+    local list, subs, cantGet, loading = R.List(flt)
 
-    local y, x = 2, 0
+    local y, x, indent = 2, 0, 0
     local function chip(label, selected, onClick)
         local b = chipButtons:Get()
         b:SetText(label)
         b:SetWidth(b:GetFontString():GetStringWidth() + 24)
-        if x + b:GetWidth() > CONTENT_W - 10 then x = 0; y = y + 24 end
+        if x + b:GetWidth() > CONTENT_W - 10 then x = indent; y = y + 24 end
         b:SetPoint("TOPLEFT", x, -y)
         if selected then b:LockHighlight() else b:UnlockHighlight() end
         b:GetFontString():SetTextColor(selected and 1 or 0.75, selected and 0.82 or 0.75, selected and 0 or 0.75)
@@ -1377,21 +1726,80 @@ local function LayoutRewards()
         b:SetScript("OnLeave", nil)
         x = x + b:GetWidth() + 4
     end
-    local function newRow() x = 0; y = y + 24 end
+    local rowH = 24
+    local function iconChip(key, name, texture, short, selected, onClick)
+        local b = iconChips:Get()
+        if x + ICON_CHIP > CONTENT_W - 10 then x = indent; y = y + ICON_CHIP + 4 end
+        b:SetPoint("TOPLEFT", x, -y)
+        b.icon:SetTexture("Interface\\Icons\\" .. texture)
+        b.text:SetText(short or "")
+        b.selected = selected and true or false
+        b:Paint(b:IsMouseOver())
+        b:SetScript("OnClick", function() onClick(); QCB.Refresh(true) end)
+        b:SetScript("OnEnter", function(self)
+            self:Paint(true)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine(name, 1, 0.82, 0)
+            GameTooltip:AddLine(selected and "Click to turn off" or "Click to show only these (pick several if you like)", 0.8, 0.8, 0.8)
+            GameTooltip:Show()
+        end)
+        -- clicked: the tooltip under the mouse says what a click does now
+        if b:IsMouseOver() and GameTooltip:GetOwner() == b then b:GetScript("OnEnter")(b) end
+        x = x + ICON_CHIP + 3
+        rowH = ICON_CHIP + 4
+    end
+    local function newRow() x, indent = 0, 0; y = y + rowH; rowH = 24 end
+    local function label(text, iconRow)
+        local fs = chipLabels:Get()
+        fs:SetPoint("TOPLEFT", x, -(y + (iconRow and 8 or 4)))
+        fs:SetText(text)
+        x = x + 44
+        indent = 44
+    end
 
-    for _, k in ipairs({ { "upgrades", "Gear for me" }, { "all", "All" }, { "bag", "Bags" }, { "weapon", "Weapons" },
-                         { "armor", "Armor" }, { "jewelry", "Necks, rings, trinkets" }, { "other", "Other" } }) do
+    for _, k in ipairs({ { "upgrades", "Gear for me" }, { "all", "All rewards" }, { "bag", "Bags" }, { "other", "Other" } }) do
         chip(k[2], flt.kind == k[1], function() flt.kind = k[1]; flt.sub = nil end)
     end
-    if flt.kind == "weapon" or flt.kind == "armor" or flt.kind == "jewelry" then
+    if flt.kind == "upgrades" or flt.kind == "all" then
+        -- slots and stats: click several; nothing on = all of them
         newRow()
-        local names = (flt.kind == "weapon" and R.WEAPON) or (flt.kind == "jewelry" and R.JEWELRY) or R.ARMOR
-        chip("All types", flt.sub == nil, function() flt.sub = nil end)
-        local ids = {}
-        for id in pairs(subs) do if names[id] then table.insert(ids, id) end end
-        table.sort(ids, function(a, b) return names[a] < names[b] end)
-        for _, id in ipairs(ids) do
-            chip(names[id], flt.sub == id, function() flt.sub = id end)
+        label("Slot", true)
+        for _, c in ipairs(R.SLOT_CHIPS) do
+            iconChip(c[1], c[2], SLOT_ICONS[c[1]] or "INV_Misc_QuestionMark", nil, flt.slots[c[1]],
+                function() flt.slots[c[1]] = (not flt.slots[c[1]]) or nil; flt.sub = nil end)
+        end
+        newRow()
+        label("Stat", true)
+        for _, c in ipairs(R.STAT_CHIPS) do
+            iconChip(c[1], c[2], STAT_ICONS[c[1]] or "INV_Misc_QuestionMark", STAT_SHORT[c[1]], flt.stats[c[1]],
+                function() flt.stats[c[1]] = (not flt.stats[c[1]]) or nil end)
+        end
+        if next(flt.slots) or next(flt.stats) then
+            x = x + 6
+            local yIcon = y
+            y = y + 4 -- the text button sits centred on the icon row
+            chip("Clear", false, function() wipe(flt.slots); wipe(flt.stats); flt.sub = nil end)
+            y = yIcon
+        end
+        -- weapon and armor types, when you picked a slot
+        if next(flt.slots) then
+            local keys = {}
+            for k in pairs(subs) do
+                local kind, id = k:match("^(%a+):(%d+)$")
+                local names = kind == "weapon" and R.WEAPON or kind == "armor" and R.ARMOR
+                if names and names[tonumber(id)] and not (kind == "armor" and tonumber(id) == 0) then
+                    table.insert(keys, { key = k, name = names[tonumber(id)] })
+                end
+            end
+            if #keys > 1 then
+                table.sort(keys, function(a, b) return a.name < b.name end)
+                newRow()
+                label("Type")
+                chip("All types", flt.sub == nil, function() flt.sub = nil end)
+                for _, k in ipairs(keys) do chip(k.name, flt.sub == k.key, function() flt.sub = k.key end) end
+            elseif flt.sub then
+                flt.sub = nil
+            end
         end
     end
     newRow()
@@ -1410,9 +1818,30 @@ local function LayoutRewards()
     y = y + 30
 
     local st = R.stats or {}
-    summary:SetText(("%d reward%s found.%s  |cff808080From QuestieDB%s.|r"):format(#list, #list == 1 and "" or "s",
+    summary:SetText(("%d reward%s found.%s%s  |cff808080From QuestieDB%s.|r"):format(#list, #list == 1 and "" or "s",
         (flt.canGet and cantGet > 0) and (" |cff808080%d hidden that you can't get.|r"):format(cantGet) or "",
+        (loading or 0) > 0 and (" |cff808080Reading %d more items...|r"):format(loading) or "",
         (st.learned or 0) > 0 and (" and " .. st.learned .. " seen at quest givers") or ""))
+
+    -- the wish list works in both ways of levelling: making the journey switches to it
+    local useJourney = QCB.Journey ~= nil
+    if useJourney then
+        local w = QCB.Journey.WishSummary()
+        if w.count > 0 then
+            local b = WishBar()
+            b:ClearAllPoints()
+            b:SetPoint("TOPLEFT", 0, -y)
+            b:Show()
+            b.title:SetText(("Wish list: %d reward%s  |cffbbbbbb%s|r"):format(w.count, w.count == 1 and "" or "s", w.names))
+            local need = {}
+            if w.quests > 0 then table.insert(need, ("%d quest%s"):format(w.quests, w.quests == 1 and "" or "s")) end
+            if #w.dungeons > 0 then table.insert(need, "|cffff9a3a" .. table.concat(w.dungeons, ", ") .. " (group)|r") end
+            if #w.zones > 0 then table.insert(need, table.concat(w.zones, ", ")) end
+            b.sub:SetText((#need > 0 and ("Needs " .. table.concat(need, "; ")) or "")
+                .. (QCB.UseRXP() and "  |cff808080(switches you from RestedXP to the journey)|r" or ""))
+            y = y + 50
+        end
+    end
 
     if #list == 0 then
         local fs = textRows:Get()
@@ -1448,6 +1877,9 @@ local function LayoutRewards()
         if QCB.Journey and QCB.Journey.IsGoal(e.questId) then lv = lv .. "  |cffffb040your goal|r"
         elseif planned then lv = lv .. ("  |cffffb040on your route (step %d)|r"):format(planned) end
         r.planned = planned
+        local statText = (e.kind == "weapon" or e.kind == "armor" or e.kind == "jewelry")
+            and R.StatText(e.stats or R.Stats(e.itemId), next(flt.stats) and flt.stats) or nil
+        if statText then lv = "  |cff7db8ff" .. statText .. "|r" .. lv end
         r.name:SetText(("%s%s|r  |cffbbbbbb%s|r%s"):format(color and color.hex or "|cffffffff", name, e.typeText, lv))
         local where = e.zone and QCB.ZoneName(e.zone) or "?"
         local note = ""
@@ -1468,9 +1900,12 @@ local function LayoutRewards()
         local q = QCB.quests[e.questId]
         r.chain:SetShown(q ~= nil and q.zone ~= nil)
         r.guide:SetShown(not e.done and QCB.UseRXP())
-        r.journey:SetShown(not e.done and e.canGet and QCB.Journey ~= nil and QCB.UseJourney() and not QCB.Journey.IsGoal(e.questId)
-            and not (planned and planned <= 3))
-        r.journey:SetText(planned and "Do next" or "+ Journey")
+        local wantable = not e.done and e.canGet and useJourney and not QCB.Journey.IsGoal(e.questId) and not planned
+        r.want:SetShown(wantable)
+        r.want:SetChecked(wantable and QCB.Journey.IsWished(e.questId) or false)
+        -- already on your route: "Do next" moves it up
+        r.journey:SetShown(not e.done and useJourney and planned ~= nil and planned > 3)
+        r.journey:SetText("Do next")
         y = y + 38
     end
 
@@ -1499,7 +1934,7 @@ local function LayoutRewards()
                 r.icon:SetTexture(e.icon or 134400)
                 r.bg:SetColorTexture(1, 1, 1, 0.03)
                 r:SetAlpha(0.85)
-                r.map:Hide(); r.chain:Hide(); r.guide:Hide(); r.journey:Hide()
+                r.map:Hide(); r.chain:Hide(); r.guide:Hide(); r.journey:Hide(); r.want:Hide()
                 y = y + 38
             end
         end
@@ -1527,10 +1962,30 @@ local journeyRows = Pool(function()
     r.text:SetPoint("RIGHT", -4, 0)
     r.text:SetJustifyH("LEFT")
     r.text:SetWordWrap(false)
+    -- "Remove" on the goal rows
+    r.remove = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+    r.remove:SetSize(66, 18)
+    r.remove:SetPoint("RIGHT", -4, 0)
+    r.remove:SetText("Remove")
+    r.remove:Hide()
+    r.remove:SetScript("OnClick", function(self)
+        local p = self:GetParent()
+        if p.onRemove then p.onRemove(); QCB.Refresh() end
+    end)
     r:SetScript("OnClick", function(self, button)
         if button == "RightButton" then
             if self.skipId then QCB.Journey.ShowStepMenu(self, self.skipId) end
             if self.goalId then QCB.Journey.RemoveGoal(self.goalId); QCB.Refresh() end
+        elseif self.openView then
+            QCB.db.lastZone = self.openView
+            QCB.Refresh(true)
+        elseif self.dungeonId then
+            if QCB.Journey.IsDungeonGoal(self.dungeonId) then
+                QCB.Journey.RemoveDungeon(self.dungeonId)
+            else
+                QCB.Journey.AddDungeon(self.dungeonId)
+            end
+            QCB.Refresh()
         elseif self.goalId then
             QCB.FocusQuest(self.goalId)
         elseif self.unskipId then
@@ -1540,6 +1995,66 @@ local journeyRows = Pool(function()
             QCB.FocusQuest(self.questId)
         end
     end)
+    r:SetScript("OnEnter", function(self)
+        if not self.tip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine(self.tip, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return r
+end)
+-- rows are reused with other widths (the Endgame page indents chain rows): back to full width
+do
+    local get = journeyRows.Get
+    function journeyRows:Get()
+        local r = get(self)
+        r:SetWidth(CONTENT_W - 4)
+        r.openView = nil
+        r.onRemove = nil
+        r.remove:Hide()
+        r.text:SetPoint("RIGHT", -4, 0)
+        return r
+    end
+end
+
+-- Rows with an icon, a name, a line under it and a button (Endgame page, "What do you want to do?")
+local endgameRows = Pool(function()
+    local r = CreateFrame("Button", nil, mainChild)
+    r:SetSize(CONTENT_W - 4, 38)
+    r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
+    r.bg = r:CreateTexture(nil, "BACKGROUND")
+    r.bg:SetAllPoints()
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon:SetSize(30, 30)
+    r.icon:SetPoint("LEFT", 4, 0)
+    r.name = r:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    r.name:SetPoint("TOPLEFT", 40, -4)
+    r.name:SetPoint("RIGHT", -120, 0)
+    r.name:SetJustifyH("LEFT")
+    r.name:SetWordWrap(false)
+    r.sub = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.sub:SetPoint("BOTTOMLEFT", 40, 5)
+    r.sub:SetPoint("RIGHT", -120, 0)
+    r.sub:SetJustifyH("LEFT")
+    r.sub:SetWordWrap(false)
+    r.btn = CreateFrame("Button", nil, r, "UIPanelButtonTemplate")
+    r.btn:SetSize(108, 22)
+    r.btn:SetPoint("RIGHT", -4, 0)
+    r.btn:SetScript("OnClick", function(self)
+        local p = self:GetParent()
+        if p.onButton then p.onButton() end
+        QCB.Refresh()
+    end)
+    r.btn:SetScript("OnEnter", function(self)
+        local p = self:GetParent()
+        if not p.btnTip then return end
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        GameTooltip:AddLine(p.btnTip, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    r.btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(self) if self.onClick then self.onClick(); QCB.Refresh() end end)
     r:SetScript("OnEnter", function(self)
         if not self.tip then return end
         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -1578,6 +2093,11 @@ local function LayoutJourney()
     if active then
         chip("Pause journey", J.Pause, "Hide the tracker. Your journey picks up again when you start it.")
         chip("Plan again", function() J.Replan("button") end, "Plan from where you are now.")
+        chip("Start over", function() StaticPopup_Show("QUESTWEAVER_START_OVER") end,
+            "Take out everything you added (goals, dungeons, zones) and plan again from where you are. At the top level your journey is then empty, ready for what you choose.")
+        if (UnitLevel("player") or 0) >= 50 then
+            chip("Endgame goals", function() QCB.db.lastZone = ENDGAME_VIEW end, "Keys, attunements, Tier 0 and Tier 0.5: add one and it joins your journey.")
+        end
     else
         chip("Start my journey", J.Start, "Plan the next quests from where you are and show them in a tracker while you play.")
     end
@@ -1598,6 +2118,144 @@ local function LayoutJourney()
         return fs
     end
 
+    -- Dungeons for your level: add one and its quests join the route (one run with a group);
+    -- shown before you start a journey too (adding one starts it)
+    local function DungeonList()
+        local dungeons = J.DungeonsForLevel and J.DungeonsForLevel() or {}
+        if #dungeons == 0 then return end
+        y = y + 10
+        text(GOLD .. "Dungeons for your level|r  |cff808080(click to add one to your journey, or take it out)|r")
+        for _, d in ipairs(dungeons) do
+            local r = journeyRows:Get()
+            r:SetPoint("TOPLEFT", 0, -y)
+            r.questId, r.skipId, r.unskipId, r.goalId, r.dungeonId = nil, nil, nil, nil, d.id
+            local added = J.IsDungeonGoal(d.id)
+            r.num:SetText(added and "|cffff9a3a+|r" or "")
+            r.text:SetText(("%s%s|r  |cff808080level %d-%d, %d quest%s%s|r"):format(added and "|cffff9a3a" or "|cffbbbbbb",
+                d.name, d.lo, d.hi, d.quests, d.quests == 1 and "" or "s", added and ", in your journey" or ""))
+            r.bg:SetColorTexture(0, 0, 0, 0)
+            r.tip = added and "In your journey. Click to take it out."
+                or "Click to add it: its quests on the way, one run with a group, then the route goes on from your new level."
+            y = y + 20
+        end
+    end
+
+    -- Choosing what to do: zones to quest in (any level), and at the top level everything the
+    -- journey can hold (nothing is picked for you there)
+    local function FirstStepIn(zone)
+        if not (plan and plan.steps) then return nil end
+        for i, s in ipairs(plan.steps) do
+            if not s.done and not s.skipped and s.quest and s.zone == zone then return i end
+        end
+    end
+    local function ChoiceRow(icon, name, sub, btnText, btnTip, onButton, onClick, tip, lit)
+        local r = endgameRows:Get()
+        r:SetPoint("TOPLEFT", 0, -y)
+        r:SetWidth(CONTENT_W - 4)
+        r.icon:SetTexture(icon)
+        r.icon:SetDesaturated(false)
+        r.name:SetText(name)
+        r.sub:SetText(sub or "")
+        r.bg:SetColorTexture(0.25, 0.18, 0.08, lit and 0.5 or 0)
+        r.btn:SetShown(btnText ~= nil)
+        if btnText then r.btn:SetText(btnText) end
+        r.btnTip, r.onButton, r.onClick, r.tip = btnTip, onButton, onClick, tip
+        y = y + 40
+    end
+    local function ZoneRows(limit)
+        local manual = J.Manual and J.Manual()
+        local choices = J.ZoneChoices and J.ZoneChoices() or {}
+        local byZone, rows = {}, {}
+        for _, c in ipairs(choices) do byZone[c.zone] = c end
+        -- yours first (in your order), then the best for you
+        for _, z in ipairs(J.FocusZones and J.FocusZones() or {}) do
+            table.insert(rows, byZone[z] or { zone = z, count = 0, log = 0 })
+            byZone[z] = nil
+        end
+        local nMine = #rows
+        for _, c in ipairs(choices) do if byZone[c.zone] then table.insert(rows, c) end end
+        local shown = 0
+        for i, c in ipairs(rows) do
+            if i > nMine and shown >= limit then break end
+            if i > nMine then shown = shown + 1 end
+            local chosen = i <= nMine
+            local at = chosen and FirstStepIn(c.zone)
+            local cont = QCB.ContinentName and QCB.ContinentName(c.zone)
+            local sub = ("%d quest%s for your level%s%s"):format(c.count, c.count == 1 and "" or "s",
+                c.log > 0 and (", %d in your log"):format(c.log) or "", cont and ("  |cff808080" .. cont .. "|r") or "")
+            if chosen then sub = sub .. (at and ("  |cffff9a3a> step %d of your journey|r"):format(at) or "  |cffff9a3a> in your journey|r") end
+            ChoiceRow("Interface\\Icons\\INV_Misc_Map_01", (chosen and "|cffff9a3a" or "|cffffd100") .. (QCB.ZoneName(c.zone) or "?") .. "|r", sub,
+                chosen and "Take out" or "Quest here",
+                chosen and "Take this zone out of your journey." or
+                    (manual and "Your journey goes here: the zone's quests for your level." or
+                    "Your journey goes here next: the zone's quests for your level, then on as before."),
+                function() if chosen then J.StopZone(c.zone) else J.QuestHere(c.zone) end; J.ForgetChoices() end,
+                function() QCB.db.lastZone = c.zone end, "Click: see this zone's quests.", chosen)
+        end
+        return #rows - nMine - shown
+    end
+    -- Quest rewards you want: pick them on the rewards page (Want), then one journey for all
+    local function RewardsRow()
+        local nWish = 0
+        for _ in pairs(J.Wish and J.Wish() or {}) do nWish = nWish + 1 end
+        local open = function()
+            QCB.db.lastZone = REWARDS_VIEW
+            if QCB.rewardFilter and nWish == 0 then QCB.rewardFilter.kind = "all" end
+        end
+        ChoiceRow("Interface\\Icons\\INV_Box_01", "|cffffd100Gear from quest rewards|r",
+            nWish > 0 and ("|cffff9a3a%d on your wish list|r: Make my journey on the rewards page"):format(nWish)
+                or "Pick the rewards you want (by slot and stat), then one journey gets them all",
+            "Choose", "Open Quest rewards: tick Want on the rewards you'd like, then Make my journey.",
+            open, open, "Click: open Quest rewards.", nWish > 0)
+    end
+    local function ChoiceBlock()
+        local manual = J.Manual and J.Manual()
+        if J.PruneEndgame then pcall(J.PruneEndgame) end
+        y = y + 6
+        if manual then
+            text(GOLD .. "What do you want to do?|r  |cff808080(at the top level your journey holds only what you choose)|r")
+            local nEnd = 0
+            for _ in pairs(J.EndgameGoals and J.EndgameGoals() or {}) do nEnd = nEnd + 1 end
+            for _ in pairs(J.FarmGoals and J.FarmGoals() or {}) do nEnd = nEnd + 1 end
+            ChoiceRow("Interface\\Icons\\INV_Misc_Key_14", "|cffffd100Keys, attunements, Tier 0 and Tier 0.5|r",
+                nEnd > 0 and ("|cffff9a3a%d in your journey|r"):format(nEnd) or "Blackrock Spire, Scholomance, Stratholme, Dire Maul; your dungeon sets",
+                "Open", "The Endgame page: what you've done, what's next, + Journey.", function() QCB.db.lastZone = ENDGAME_VIEW end,
+                function() QCB.db.lastZone = ENDGAME_VIEW end, "Click: open the Endgame page.", nEnd > 0)
+            local nLog = 0
+            for id in pairs(QCB.quests) do if QCB.IsOnQuest(id) then nLog = nLog + 1 end end
+            local useLog = J.UsesLog and J.UsesLog()
+            ChoiceRow("Interface\\Icons\\INV_Misc_Book_09", "|cffffd100The quests in your log|r",
+                ("%d quest%s%s"):format(nLog, nLog == 1 and "" or "s", useLog and "  |cffff9a3a> in your journey|r" or ""),
+                useLog and "Take out" or "+ Journey", useLog and "Take your quest log out of the journey." or "Plan every quest in your log.",
+                function() J.SetUseLog(not useLog) end, nil, nil, useLog)
+            RewardsRow()
+            y = y + 4
+            text(GOLD .. "Quest in a zone|r  |cff808080(zones with quests for your level, best first)|r")
+            local more = ZoneRows(QCB.db.moreZones and 30 or 6)
+            if more > 0 or QCB.db.moreZones then
+                ChoiceRow("Interface\\Icons\\INV_Misc_Map_02", QCB.db.moreZones and "|cffbbbbbbFewer zones|r" or ("|cffbbbbbb%d more zones|r"):format(more), nil,
+                    nil, nil, nil, function() QCB.db.moreZones = not QCB.db.moreZones or nil end, nil, false)
+            end
+        else
+            RewardsRow()
+            local open = QCB.db.zonesOpen
+            ChoiceRow("Interface\\Icons\\INV_Misc_Map_01", "|cffffd100Quest somewhere else|r",
+                "Choose a zone: your journey goes there next", open and "Close" or "Choose a zone",
+                open and "Hide the zones." or "Show zones with quests for your level.",
+                function() QCB.db.zonesOpen = not open or nil end, function() QCB.db.zonesOpen = not open or nil end,
+                nil, false)
+            if not open then
+                ZoneRows(0) -- (the zones you chose)
+            else
+                local more = ZoneRows(QCB.db.moreZones and 30 or 5)
+                if more > 0 or QCB.db.moreZones then
+                    ChoiceRow("Interface\\Icons\\INV_Misc_Map_02", QCB.db.moreZones and "|cffbbbbbbFewer zones|r" or ("|cffbbbbbb%d more zones|r"):format(more), nil,
+                        nil, nil, nil, function() QCB.db.moreZones = not QCB.db.moreZones or nil end, nil, false)
+                end
+            end
+        end
+    end
+
     if not active and not plan then
         summary:SetText("A personal guide from wherever you are, at any level.")
         text("|cffd8c8a0Start your journey and Questweaver looks at your level and quest log, picks the best place to quest " ..
@@ -1605,27 +2263,110 @@ local function LayoutJourney()
             "A small tracker shows the next 10 steps while you play. It follows what you do and plans again when you " ..
             "level up, pick up something else, or run out of steps.|r", 4, 60)
         text("|cff808080Right-click a step to skip it, do it next, do it later or leave the quest out. Want a certain quest " ..
-            "or reward? Right-click it in Quest chains or Search, or press + Journey in Quest rewards. Planned from " ..
+            "or reward? Right-click it in Quest chains or Search, or tick Want in Quest rewards. Planned from " ..
             "QuestieDB's data, not hand-written: if a step is wrong, press Report on the tracker.|r", 4, 54)
-        if QCB.HasRXP() then
+        if QCB.UseRXP() then
+            text("|cff808080You level with RestedXP's guides now. Starting your journey (or Quest here) switches to " ..
+                "the journey; Settings, \"Level with\" switches back.|r", 4, 40)
+        elseif QCB.HasRXP() then
             text("|cff808080Level with RestedXP's guides instead? Settings, \"Level with\": Questweaver then shows what " ..
                 "your guide is missing, and the journey stays out of the way.|r", 4, 40)
         end
+        ChoiceBlock()
+        DungeonList()
         mainChild:SetHeight(y)
         return
     end
     if not plan or #plan.steps == 0 then
-        summary:SetText(plan and plan.error and ("Couldn't plan: " .. plan.error) or "Nothing to plan from here right now.")
-        text("|cff808080Level up, move to another zone, or press Plan again.|r")
+        local manual = J.Manual and J.Manual()
+        summary:SetText(plan and plan.error and ("Couldn't plan: " .. plan.error)
+            or (manual and "Your journey is empty: choose what to do below." or "Nothing to plan from here right now."))
+        if not manual then text("|cff808080Level up, choose a zone below, or press Plan again.|r") end
+        ChoiceBlock()
+        DungeonList()
         mainChild:SetHeight(y)
         return
     end
 
     local names = {}
     for _, z in ipairs(plan.zones or {}) do table.insert(names, QCB.ZoneName(z)) end
-    summary:SetText(("%d steps left in %s.  |cff808080Planned %s ago at level %d.%s|r"):format(plan.left or #plan.steps,
-        table.concat(names, ", "), SecondsToTime and SecondsToTime(math.max(time() - plan.made, 1)) or "",
+    summary:SetText(("%d steps left%s.  |cff808080Planned %s ago at level %d.%s|r"):format(plan.left or #plan.steps,
+        #names > 0 and (" in " .. table.concat(names, ", ")) or "", SecondsToTime and SecondsToTime(math.max(time() - plan.made, 1)) or "",
         plan.level or 0, active and "" or "  Paused."))
+
+    -- what you chose and can choose first, above the long list of steps
+    ChoiceBlock()
+    DungeonList()
+    y = y + 6
+
+    -- Your goals: endgame goals, farm runs and quests you added, with where they are in the route
+    do
+        local rows = {}
+        local inEndgame = {}
+        for key, e in pairs(J.EndgameGoals and J.EndgameGoals() or {}) do
+            local st = J.EndgameStatus(key)
+            local def
+            for _, g in ipairs(J.ENDGAME) do if g.key == key then def = g end end
+            if def and st then
+                if e.final then inEndgame[e.final] = true end
+                local label, at = J.StepRowText(st.next)
+                table.insert(rows, { text = ("|cffffd100%s|r  |cff808080%s|r"):format(def.title, def.what),
+                    at = at, label = label, view = ENDGAME_VIEW, tip = "An endgame goal. Click: open the Endgame page.", done = st.done,
+                    remove = function() J.RemoveEndgame(key) end })
+            end
+        end
+        for d, f in pairs(J.FarmGoals and J.FarmGoals() or {}) do
+            table.insert(rows, { text = "|cffff9a3a" .. J.FarmText({ dungeon = d, items = f.items }) .. "|r",
+                label = (J.StepRowText(nil, d)), at = select(2, J.StepRowText(nil, d)), view = ENDGAME_VIEW, farm = true,
+                tip = "A farm run (Tier 0). Click: open the Endgame page.", remove = function() J.RemoveFarm(d) end })
+        end
+        -- dungeons you added (an endgame goal's dungeons are part of that goal)
+        local endgameDungeon = {}
+        for _, g in ipairs(J.ENDGAME or {}) do
+            if g.dungeon and (J.EndgameGoals() or {})[g.key] then endgameDungeon[g.dungeon] = true end
+        end
+        for d, g in pairs(J.DungeonGoals and J.DungeonGoals() or {}) do
+            if not g.endgame and not endgameDungeon[d] then
+                local first
+                for _, id in ipairs(J.GoalDungeonQuests(d)) do
+                    local _, at = J.StepRowText(id)
+                    if at and (not first or at < first.at) then first = { id = id, at = at } end
+                end
+                table.insert(rows, { text = ("|cffffd100%s|r  |cff808080dungeon, %d quests|r"):format(QCB.DungeonName(d) or QCB.ZoneName(d), #J.GoalDungeonQuests(d)),
+                    label = first and (J.StepRowText(first.id)), at = first and first.at, dungeon = true,
+                    tip = "A dungeon you added: its quests are on your route.", remove = function() J.RemoveDungeon(d) end })
+            end
+        end
+        for qid, g in pairs(J.Goals and J.Goals() or {}) do
+            if not inEndgame[qid] then
+                local item = g.item and ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(g.item)) or ("item " .. g.item))
+                table.insert(rows, { text = ("|cffffd100%s|r%s"):format(QCB.QuestName(qid), item and ("  |cff808080for " .. item .. "|r") or ""),
+                    label = (J.StepRowText(qid)), at = select(2, J.StepRowText(qid)), goalId = qid, tip = "A quest you added. Click: show its chain.",
+                    remove = function() J.RemoveGoal(qid) end })
+            end
+        end
+        if #rows > 0 then
+            table.sort(rows, function(a, b) return (a.at or 9999) < (b.at or 9999) end)
+            y = y + 4
+            text(GOLD .. "Your goals|r  |cff808080(what you added, and the step it starts at)|r")
+            for _, it in ipairs(rows) do
+                local r = journeyRows:Get()
+                r:SetPoint("TOPLEFT", 0, -y)
+                r.questId, r.skipId, r.unskipId, r.goalId, r.dungeonId = nil, nil, nil, it.goalId, nil
+                r.openView = it.view
+                r.num:SetText(it.view and (it.goalId == nil and it.farm and "|TInterface\\Icons\\INV_Misc_Bag_10:14|t" or "|TInterface\\Icons\\INV_Misc_Key_14:14|t")
+                    or (it.dungeon and "|cffff9a3a+|r") or "|TInterface\\GossipFrame\\AvailableQuestIcon:14|t")
+                r.onRemove = it.remove
+                r.remove:SetShown(it.remove ~= nil)
+                if it.remove then r.text:SetPoint("RIGHT", -76, 0) end
+                r.text:SetText(it.text .. ((it.done and "  |cff40ff40done|r") or (it.label and ("  |cffff9a3a> " .. it.label .. "|r")) or "  |cff808080not planned yet|r"))
+                r.bg:SetColorTexture(0, 0, 0, 0)
+                r.tip = it.tip
+                y = y + 20
+            end
+            y = y + 6
+        end
+    end
 
     local cur = J.Current()
     local lastZone, n = nil, 0
@@ -1641,7 +2382,7 @@ local function LayoutJourney()
         local r = journeyRows:Get()
         r:SetPoint("TOPLEFT", 0, -y)
         n = n + 1
-        r.questId, r.skipId, r.unskipId, r.goalId = s.quest, s.quest, nil, nil
+        r.questId, r.skipId, r.unskipId, r.goalId, r.dungeonId = s.quest, s.quest, nil, nil, nil
         r.num:SetText(i == cur and (GOLD .. ">|r") or tostring(i))
         local text = J.StepText(s)
         if s.done then
@@ -1653,25 +2394,6 @@ local function LayoutJourney()
         r.bg:SetColorTexture(0.25, 0.18, 0.08, i == cur and 0.8 or 0)
         r.tip = s.quest and "Click: open the quest's chain.  Right-click: do it next, later, or leave it out." or nil
         y = y + 20
-    end
-
-    -- Your goals (added with "+ Journey" in Quest rewards)
-    local goals = {}
-    for qid, g in pairs(J.Goals and J.Goals() or {}) do table.insert(goals, { id = qid, g = g }) end
-    if #goals > 0 then
-        y = y + 10
-        text(GOLD .. "Your goals|r  |cff808080(click: show the quest's chain, right-click: remove)|r")
-        for _, it in ipairs(goals) do
-            local r = journeyRows:Get()
-            r:SetPoint("TOPLEFT", 0, -y)
-            r.questId, r.skipId, r.unskipId, r.goalId = nil, nil, nil, it.id
-            r.num:SetText("|cffffb040<>|r")
-            local item = it.g.item and ((C_Item and C_Item.GetItemNameByID and C_Item.GetItemNameByID(it.g.item)) or ("item " .. it.g.item))
-            r.text:SetText(("|cffffd100%s|r%s"):format(QCB.QuestName(it.id), item and ("  |cff808080for " .. item .. "|r") or ""))
-            r.bg:SetColorTexture(0, 0, 0, 0)
-            r.tip = "A quest you added to your journey."
-            y = y + 20
-        end
     end
 
     -- Quests in your log the route can't hold, and why
@@ -1701,7 +2423,7 @@ local function LayoutJourney()
         for id in pairs(skipped) do
             local r = journeyRows:Get()
             r:SetPoint("TOPLEFT", 0, -y)
-            r.questId, r.skipId, r.unskipId, r.goalId = nil, nil, id, nil
+            r.questId, r.skipId, r.unskipId, r.goalId, r.dungeonId = nil, nil, id, nil, nil
             r.num:SetText("")
             r.text:SetText("|cffbbbbbb" .. QCB.QuestName(id) .. "|r")
             r.bg:SetColorTexture(0, 0, 0, 0)
@@ -1709,6 +2431,198 @@ local function LayoutJourney()
             y = y + 20
         end
     end
+    mainChild:SetHeight(math.max(y, 1))
+end
+
+----------------------------------------------------------------------------------------------
+-- Endgame view: keys, Tier 0.5, Tier 0 and raids, each with your progress and + Journey
+----------------------------------------------------------------------------------------------
+
+local ENDGAME_ICONS = {
+    ubrs = "Interface\\Icons\\INV_Jewelry_Ring_01", scholo = "Interface\\Icons\\INV_Misc_Key_11",
+    strat = "Interface\\Icons\\INV_Misc_Key_13", dm = "Interface\\Icons\\INV_Misc_Key_10",
+    t05 = "Interface\\Icons\\INV_Chest_Plate03", ony = "Interface\\Icons\\INV_Jewelry_Talisman_11",
+    mc = "Interface\\Icons\\Spell_Fire_LavaSpawn", bwl = "Interface\\Icons\\INV_Misc_Head_Dragon_Black",
+}
+
+local TICK = "|TInterface\\RaidFrame\\ReadyCheck-Ready:14|t"
+
+local function LayoutEndgame()
+    local J = QCB.Journey
+    zoneTitle:SetText("Endgame")
+    summary:SetText("Keys, attunements and Tier 0.5: what you've done and what's next. + Journey plans it with your route.")
+    local y = 4
+    -- a way back to the journey, right where you look first
+    do
+        local b = chipButtons:Get()
+        b:SetText("Open your journey")
+        b:SetWidth(b:GetFontString():GetStringWidth() + 24)
+        b:SetPoint("TOPLEFT", 0, -2)
+        b:UnlockHighlight()
+        b:GetFontString():SetTextColor(1, 0.82, 0)
+        b:SetScript("OnClick", function() QCB.db.lastZone = JOURNEY_VIEW; QCB.Refresh() end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_TOP")
+            GameTooltip:AddLine("Your journey's steps. Goals you add here show at the top there.", 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        y = y + 26
+    end
+    local function text(s, indent, h)
+        local fs = textRows:Get()
+        fs:SetPoint("TOPLEFT", indent or 4, -y)
+        fs:SetWidth(CONTENT_W - 10 - (indent or 4))
+        fs:SetText(s)
+        y = y + (h or 20)
+        return fs
+    end
+    QCB.db.endgameOpen = QCB.db.endgameOpen or {}
+    local open = QCB.db.endgameOpen
+    local level = UnitLevel("player") or 1
+
+    local function GoalRow(g)
+        local st = J.EndgameStatus(g.key)
+        local inJourney = J.IsEndgameGoal(g.key)
+        local r = endgameRows:Get()
+        r:SetPoint("TOPLEFT", 0, -y)
+        r.icon:SetTexture((g.item and GetItemIcon and GetItemIcon(g.item)) or ENDGAME_ICONS[g.key] or "Interface\\Icons\\INV_Misc_QuestionMark")
+        r.icon:SetDesaturated(not st.open and not st.done)
+        local arrow = st.chain and (open[g.key] and "|cff808080[-]|r " or "|cff808080[+]|r ") or ""
+        r.name:SetText(arrow .. ((st.open or st.done) and "|cffffd100" or "|cff808080") .. g.title .. "|r  |cff808080" .. g.what .. "|r")
+        local sub
+        -- what you've done counts even while the raid isn't open (your Onyxia attunement)
+        if st.done then
+            sub = "|cff40ff40Done|r" .. (st.open and "" or "  |cff808080The raid isn't open on WoW Forever yet.|r")
+        elseif not st.open then
+            sub = ((st.have or 0) > 0 and ("%d of %d quests done.  "):format(st.have, st.total) or "")
+                .. "|cff808080Not open on WoW Forever yet.|r"
+        elseif g.dungeon then
+            sub = ("Drops from |cffff7060%s|r in %s"):format(g.from, QCB.DungeonName(g.dungeon) or "")
+        elseif st.blocked then
+            sub = "|cffff8050" .. st.blocked .. "|r"
+        elseif st.next then
+            local _, ps = J.StepRow(st.next)
+            local where = (ps and (ps.zone or ps.toZone)) or (QCB.quests[st.next] and QCB.quests[st.next].zone)
+            if ps and inJourney then where = nil end -- the "> journey step" label says where
+            sub = ("%d of %d quests done.  Next: |cffffd100%s|r%s"):format(st.have, st.total, QCB.QuestName(st.next),
+                where and ("  |cff808080" .. QCB.ZoneName(where) .. "|r") or "")
+            if st.level and st.level > level then sub = sub .. ("  |cffff8050from level %d|r"):format(st.level) end
+        end
+        -- where it is in your journey, so you can find it there
+        if inJourney and st.open and not st.done then
+            local label = st.next and J.StepRowText(st.next)
+            sub = (sub or "") .. (label and ("  |cffff9a3a> journey " .. label .. "|r") or "  |cffff9a3a> in your journey|r")
+        end
+        r.sub:SetText(sub or "")
+        r.bg:SetColorTexture(0.25, 0.18, 0.08, inJourney and 0.5 or 0)
+        r.onClick = st.chain and function() open[g.key] = not open[g.key] or nil end or nil
+        r.tip = st.chain and "Click to see every quest of the chain." or nil
+        r.btn:SetShown(st.open and not st.done and not st.blocked)
+        if inJourney then
+            r.btn:SetText("Take out")
+            r.btnTip = "In your journey. Click to take it out."
+            r.onButton = function() J.RemoveEndgame(g.key) end
+        else
+            r.btn:SetText("+ Journey")
+            r.btnTip = g.dungeon and ("Adds %s to your journey: one run with a group, kill %s."):format(QCB.DungeonName(g.dungeon) or "", g.from)
+                or "Adds the whole chain to your journey: quests on the way, dungeon runs with a group."
+            r.onButton = function() J.AddEndgame(g.key) end
+        end
+        y = y + 40
+        -- the chain, opened
+        if open[g.key] and st.chain then
+            -- quests sharing a name (Seal of Ascension twice) get "part 1", "part 2"
+            local names, seen = {}, {}
+            for _, id in ipairs(st.chain) do local nm = QCB.QuestName(id); names[nm] = (names[nm] or 0) + 1 end
+            for _, id in ipairs(st.chain) do
+                local done = QCB.IsCompleted(id)
+                local d = J.QuestDungeon and J.QuestDungeon(id)
+                local nm = QCB.QuestName(id)
+                if names[nm] > 1 then seen[nm] = (seen[nm] or 0) + 1; nm = nm .. (" (part %d)"):format(seen[nm]) end
+                local label = not done and J.StepRowText(id)
+                local jr = journeyRows:Get()
+                jr:SetPoint("TOPLEFT", 20, -y)
+                jr:SetWidth(CONTENT_W - 24)
+                jr.questId, jr.skipId, jr.unskipId, jr.goalId, jr.dungeonId = id, nil, nil, nil, nil
+                jr.num:SetText(done and TICK or (id == st.next and (GOLD .. ">|r") or ""))
+                jr.text:SetText((done and "|cff808080" or "|cffffd100") .. nm .. "|r" ..
+                    (label and ("  |cffff9a3a> journey " .. label .. "|r")
+                    or ((d and ("  |cffff9a3a" .. (QCB.DungeonName(d) or "") .. "|r") or "") ..
+                    ((QCB.quests[id] and QCB.quests[id].zone and not d) and ("  |cff808080" .. QCB.ZoneName(QCB.quests[id].zone) .. "|r") or ""))))
+                jr.bg:SetColorTexture(0, 0, 0, 0)
+                jr.tip = "Click: open the quest's chain."
+                y = y + 20
+            end
+            y = y + 4
+        end
+    end
+
+    local groups = {
+        { id = "key", title = "Keys", note = "the doors of the endgame dungeons" },
+        { id = "tier", title = "Tier 0.5", note = "Dungeon Set 2: your Tier 0 pieces, upgraded by a long chain" },
+    }
+    for _, grp in ipairs(groups) do
+        y = y + 6
+        text(GOLD .. grp.title .. "|r  |cff808080(" .. grp.note .. ")|r")
+        for _, g in ipairs(J.ENDGAME) do if g.group == grp.id then GoalRow(g) end end
+    end
+
+    -- Tier 0: the pieces, where they drop, which you have
+    local pieces = J.Tier0Pieces and J.Tier0Pieces() or {}
+    if #pieces > 0 then
+        y = y + 6
+        local nHave = 0
+        for _, p in ipairs(pieces) do if p.have or p.handedIn then nHave = nHave + 1 end end
+        text(GOLD .. "Tier 0|r  |cff808080(Dungeon Set 1: you have " .. nHave .. " of " .. #pieces .. " pieces)|r")
+        local lastD
+        for _, p in ipairs(pieces) do
+            if p.dungeon ~= lastD then
+                lastD = p.dungeon
+                -- one row per dungeon: what's left to farm there, + Journey for a run
+                local d, need, bosses = p.dungeon, {}, {}
+                for _, x in ipairs(pieces) do
+                    if x.dungeon == d and not x.have and not x.handedIn then
+                        table.insert(need, x.item)
+                        if x.from ~= "the dungeon's monsters" then table.insert(bosses, x.from) end
+                    end
+                end
+                local farming = J.IsFarm(d)
+                local r = endgameRows:Get()
+                r:SetPoint("TOPLEFT", 0, -y)
+                r.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag_10")
+                r.icon:SetDesaturated(#need == 0)
+                r.name:SetText("|cffff9a3a" .. (QCB.DungeonName(d) or "") .. "|r")
+                if #need == 0 then
+                    r.sub:SetText("|cff40ff40Nothing left to farm here|r")
+                else
+                    r.sub:SetText(("%d to farm%s%s"):format(#need,
+                        #bosses > 0 and (": |cffff7060" .. table.concat(bosses, ", ") .. "|r") or ", from the dungeon's monsters",
+                        farming and (J.StepRowText(nil, d) and ("  |cffff9a3a> journey " .. J.StepRowText(nil, d) .. "|r") or "  |cffff9a3a> in your journey|r") or ""))
+                end
+                r.bg:SetColorTexture(0.25, 0.18, 0.08, farming and 0.5 or 0)
+                r.onClick, r.tip = nil, nil
+                r.btn:SetShown(#need > 0)
+                if farming then
+                    r.btn:SetText("Take out")
+                    r.btnTip = "In your journey. Click to take the run out."
+                    r.onButton = function() J.RemoveFarm(d) end
+                else
+                    r.btn:SetText("+ Journey")
+                    r.btnTip = "Adds a run with a group to your journey, after this dungeon's quests if it has some. It's done once the pieces are in your bags."
+                    r.onButton = function() J.AddFarm(d, need) end
+                end
+                y = y + 40
+            end
+            local link = select(2, GetItemInfo(p.item))
+            text(("%s %s  |cff808080%s|r"):format((p.have or p.handedIn) and TICK or "|cff808080-|r", link or p.name,
+                p.have and "you have it" or p.handedIn and "handed in for Tier 0.5" or ("from " .. p.from)), 30)
+        end
+    end
+
+    y = y + 6
+    text(GOLD .. "Raids|r  |cff808080(attunements)|r")
+    for _, g in ipairs(J.ENDGAME) do if g.group == "raid" then GoalRow(g) end end
     mainChild:SetHeight(math.max(y, 1))
 end
 
@@ -1720,16 +2634,96 @@ QCB.OnRewardsChanged = function()
     if QCB.frame and QCB.frame:IsShown() and QCB.db.lastZone == REWARDS_VIEW and not QCB.searchText then QCB.Refresh() end
 end
 
+-- Back: every page you leave (a zone, the journey, the Endgame page, a search, the page a quest
+-- you clicked was on) is remembered with where you were scrolled, and "< Back" returns to it
+local history, shownView, goingBack = {}, nil, false
+local VIEW_NAMES = { journey = "your journey", endgame = "Endgame", rewards = "Rewards", bags = "Your bags", guide = "the guide" }
+local function ViewKey() return QCB.searchText and ("search:" .. QCB.searchText) or QCB.db.lastZone end
+local function ViewName(key)
+    if type(key) == "string" and key:find("^search:") then return 'the search "' .. key:sub(8) .. '"' end
+    return VIEW_NAMES[key] or (QCB.ZoneName and QCB.ZoneName(key)) or tostring(key)
+end
+local backBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+backBtn:SetSize(70, 22)
+backBtn:SetPoint("TOPLEFT", ZONE_W + 24, ROW_Y)
+backBtn:SetText("< Back")
+backBtn:Hide()
+backBtn:SetScript("OnClick", function()
+    local h = table.remove(history)
+    if not h then return end
+    goingBack = true
+    if type(h.key) == "string" and h.key:find("^search:") then
+        searchBox:SetText(h.key:sub(8))
+    else
+        if QCB.searchText then QCB.searchText = nil; searchBox:SetText("") end
+        QCB.db.lastZone = h.key
+    end
+    QCB.Refresh()
+    mainScroll:SetVerticalScroll(h.scroll or 0)
+    goingBack = false
+end)
+backBtn:SetScript("OnEnter", function(self)
+    local h = history[#history]
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    GameTooltip:AddLine(h and ("Back to " .. ViewName(h.key)) or "Back", 1, 1, 1)
+    GameTooltip:Show()
+end)
+backBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+-- Zone pages: "Quest here next" (your journey goes to this zone next)
+local questHereBtn = CreateFrame("Button", nil, f, "UIPanelButtonTemplate")
+questHereBtn:SetSize(130, 22)
+questHereBtn:SetPoint("TOPLEFT", ZONE_W + 100, ROW_Y)
+questHereBtn:Hide()
+questHereBtn:SetScript("OnClick", function()
+    local J, z = QCB.Journey, QCB.db.lastZone
+    if J.IsFocusZone(z) then J.StopZone(z) else J.QuestHere(z) end
+    if J.ForgetChoices then J.ForgetChoices() end
+    QCB.Refresh()
+end)
+questHereBtn:SetScript("OnEnter", function(self)
+    local J = QCB.Journey
+    GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+    if J.IsFocusZone(QCB.db.lastZone) then
+        GameTooltip:AddLine("Take this zone out of your journey.", 1, 1, 1, true)
+    else
+        GameTooltip:AddLine("Your journey goes here next: this zone's quests for your level" ..
+            (J.Manual() and "." or ", then on as before."), 1, 1, 1, true)
+    end
+    GameTooltip:Show()
+end)
+questHereBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+local function NoteView()
+    local key = ViewKey()
+    local function isSearch(k) return type(k) == "string" and k:find("^search:") ~= nil end
+    -- (typing a search letter by letter is one page)
+    if shownView ~= nil and key ~= shownView and not goingBack and not (isSearch(key) and isSearch(shownView)) then
+        -- the same page twice in a row is one entry
+        if not (history[#history] and history[#history].key == shownView) then
+            table.insert(history, { key = shownView, scroll = mainScroll:GetVerticalScroll() })
+            if #history > 30 then table.remove(history, 1) end
+        end
+    end
+    shownView = key
+    backBtn:SetShown(#history > 0)
+end
+
 local function LayoutMain(resetScroll)
+    NoteView()
     chainRows:Reset()
     questRows:Reset()
     textRows:Reset()
     guideRows:Reset()
     chipButtons:Reset()
+    chipLabels:Reset()
+    iconChips:Reset()
+    if wishBar then wishBar:Hide() end
     rewardRows:Reset()
     journeyRows:Reset()
+    endgameRows:Reset()
     Diagram.ReleaseAll()
     zoneGuideBtn:Hide()
+    questHereBtn:Hide()
     UpdateRail()
     UpdateHeroArt()
     if QCB.searchText then
@@ -1749,6 +2743,11 @@ local function LayoutMain(resetScroll)
     end
     if QCB.db.lastZone == JOURNEY_VIEW then
         LayoutJourney()
+        if resetScroll then mainScroll:SetVerticalScroll(0) end
+        return
+    end
+    if QCB.db.lastZone == ENDGAME_VIEW then
+        LayoutEndgame()
         if resetScroll then mainScroll:SetVerticalScroll(0) end
         return
     end
@@ -1776,6 +2775,13 @@ local function LayoutMain(resetScroll)
     end
     zoneGuideBtn:SetShown(QCB.ZoneGuide ~= nil and QCB.UseRXP())
     guideBtn:SetShown(QCB.UseRXP())
+    -- your journey goes here next (or takes the zone out again)
+    if QCB.Journey and QCB.Journey.QuestHere and not QCB.UseRXP() then
+        local mine = QCB.Journey.IsFocusZone(QCB.db.lastZone)
+        questHereBtn:SetText(mine and "Take this zone out" or "Quest here next")
+        questHereBtn:SetWidth(questHereBtn:GetFontString():GetStringWidth() + 30)
+        questHereBtn:Show()
+    end
     if QCB.focusZone ~= QCB.db.lastZone then QCB.focusQuestId = nil end
 
     local list, stats = {}, { complete = 0, progress = 0, available = 0, later = 0 }
@@ -1814,7 +2820,18 @@ local function LayoutMain(resetScroll)
         local c = BAR_COLOR[entry.state]
         b.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
         b.bar:SetWidth(math.max(1, (CONTENT_W - 4) * entry.done / math.max(1, entry.total)))
-        b:SetScript("OnClick", function()
+        -- "Add to journey" on an open chain (journey mode, something left to do)
+        b.chainRef = chain
+        local canAdd = expanded and entry.state ~= "complete" and QCB.Journey ~= nil and QCB.UseJourney()
+        b.add:SetShown(canAdd)
+        b.right:ClearAllPoints()
+        b.right:SetPoint("RIGHT", canAdd and -120 or -6, 0)
+        b.right:SetWidth(CONTENT_W * 0.40 - (canAdd and 114 or 0))
+        b:SetScript("OnClick", function(self, button)
+            if button == "RightButton" and QCB.UseJourney() then
+                QCB.ShowQuestMenu(chain.key, nil, chain)
+                return
+            end
             QCB.db.expanded[chain.key] = not QCB.db.expanded[chain.key] or nil
             QCB.Refresh()
         end)
@@ -1827,6 +2844,7 @@ local function LayoutMain(resetScroll)
                 GameTooltip:AddLine("Starts: " .. QCB.StarterText(entry.nextId), 0.8, 0.8, 0.8, true)
             end
             GameTooltip:AddLine("Click to expand / collapse", 0.5, 0.5, 0.5)
+            if QCB.UseJourney() then GameTooltip:AddLine("Right-click: add to your journey", 0.5, 0.5, 0.5) end
             GameTooltip:Show()
         end)
         b:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -1912,7 +2930,7 @@ function QCB.EnsureIndex()
         QCB.indexTime = (debugprofilestop() - start) / 1000
     end
     if not QCB.db.lastZone or (QCB.db.lastZone ~= GUIDE_VIEW and QCB.db.lastZone ~= ITEMS_VIEW
-        and QCB.db.lastZone ~= REWARDS_VIEW and QCB.db.lastZone ~= JOURNEY_VIEW and not QCB.zoneById[QCB.db.lastZone]) then
+        and QCB.db.lastZone ~= REWARDS_VIEW and QCB.db.lastZone ~= JOURNEY_VIEW and QCB.db.lastZone ~= ENDGAME_VIEW and not QCB.zoneById[QCB.db.lastZone]) then
         local here = QCB.PlayerZone()
         QCB.db.lastZone = (here and QCB.zoneById[here]) and here or (QCB.zones[1] and QCB.zones[1].areaId)
     end

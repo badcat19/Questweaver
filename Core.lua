@@ -76,6 +76,25 @@ QCB.ParentZone = DB.ParentZone
 QCB.UiMapForArea = DB.UiMapForArea
 QCB.AreaForUiMap = DB.AreaForUiMap
 QCB.IsDungeon = DB.IsDungeon
+QCB.DungeonId, QCB.DungeonName, QCB.DungeonEntrance, QCB.DungeonGroup = DB.DungeonId, DB.DungeonName, DB.DungeonEntrance, DB.DungeonGroup
+
+-- The dungeon a quest belongs to (its main area id), or nil: the data files it under the
+-- dungeon, or its objectives are inside one. Quests filed under a dungeon whose own steps are
+-- outside (talk to someone in Thunder Bluff) belong to it too: they're part of its chains.
+local dungeonOf = {}
+function QCB.DungeonOf(id)
+    local d = dungeonOf[id]
+    if d == nil then
+        local q = QCB.quests and QCB.quests[id]
+        d = q and q.zone and DB.DungeonId(q.zone)
+        if not d and q and QCB.Catchup and QCB.Catchup.ObjectiveInfo then
+            local loc = QCB.Catchup.ObjectiveInfo(id, q.zone)
+            d = loc and loc.zone and DB.DungeonId(loc.zone)
+        end
+        dungeonOf[id] = d or false
+    end
+    return d or nil
+end
 
 function QCB.ZoneName(areaId)
     if not areaId then return "Unknown" end
@@ -705,7 +724,7 @@ local function CopySet(t) local c = {} for k in pairs(t) do c[k] = true end retu
 -- added:    quests already placed earlier in the path (shared prerequisites appear once)
 local function UnlockPathRec(id, visiting, added, depth)
     if added[id] then return {} end
-    if visiting[id] or depth > 15 then return nil end
+    if visiting[id] or depth > 50 then return nil end
     local q = QCB.quests and QCB.quests[id]
     local status = QCB.Status(id)
     -- Locked by something other than quests (reputation, profession, ...): can't unlock it here
@@ -749,6 +768,51 @@ end
 
 function QCB.UnlockPath(id)
     return UnlockPathRec(id, {}, {}, 0)
+end
+
+-- The quests of id's chain that come after it (id first), and the chain's last quests among them
+function QCB.ChainFrom(id)
+    local q = QCB.quests and QCB.quests[id]
+    if not (q and q.chain) then return { id }, { id } end
+    local inChain = {}
+    for _, c in ipairs(q.chain.quests) do inChain[c] = true end
+    local function pres(c)
+        local cq, out = QCB.quests[c], {}
+        for _, l in ipairs({ cq and cq.preGroup or {}, cq and cq.preSingle or {} }) do
+            for _, p in ipairs(l) do if inChain[p] then out[#out + 1] = p end end
+        end
+        return out
+    end
+    -- after[c]: c needs id first (through quests of the chain), or follows it by "next"
+    local after = { [id] = true }
+    local changed = true
+    while changed do
+        changed = false
+        for _, c in ipairs(q.chain.quests) do
+            if not after[c] then
+                for _, p in ipairs(pres(c)) do if after[p] then after[c] = true; break end end
+                if not after[c] then
+                    for p in pairs(after) do
+                        if QCB.quests[p] and QCB.quests[p].next == c then after[c] = true; break end
+                    end
+                end
+                if after[c] then changed = true end
+            end
+        end
+    end
+    local list, needed = {}, {}
+    for _, c in ipairs(q.chain.quests) do
+        if after[c] then
+            list[#list + 1] = c
+            for _, p in ipairs(pres(c)) do needed[p] = true end
+            local n = QCB.quests[c].next
+            if n and n ~= c then needed[c] = needed[c] or (after[n] or false) end
+        end
+    end
+    local ends = {}
+    for _, c in ipairs(list) do if not needed[c] then ends[#ends + 1] = c end end
+    if #ends == 0 then ends = { list[#list] } end
+    return list, ends
 end
 
 -- First quest in the prerequisite tree that is blocked by something other than quests
@@ -1074,10 +1138,74 @@ function QCB.SetGuideMode(mode, quiet)
         QCB.Print(mode == "rxp" and "You level with RestedXP's guides: Questweaver shows what your guide is missing. (Options to change.)"
             or "You level with Questweaver's journey. (Options to change.)")
     end
+    -- one guide at a time: choosing the journey puts it on (your saved route, else a new one) and
+    -- RestedXP's windows away; choosing RestedXP paused the journey above and brings them back
+    local J = QCB.Journey
+    if mode == "journey" and J and not J.IsActive() then
+        local saved = J.State().saved
+        if type(saved) == "table" and type(saved.steps) == "table" and #saved.steps > 0 then
+            J.State().active = true
+            pcall(J.Resume)
+            if J.ShowTracker then pcall(J.ShowTracker, true) end
+        else
+            pcall(J.Start)
+        end
+    end
+    if QCB.QuietRXP then pcall(QCB.QuietRXP) end
     if QCB.Guide and QCB.Guide.Update then pcall(QCB.Guide.Update, true) end
     if QCB.Refresh then pcall(QCB.Refresh) end
     if QCB.OnGuideModeChanged then pcall(QCB.OnGuideModeChanged) end
 end
+
+-- While you level with the journey, RestedXP's windows (guide, steps, arrow, Active Targets) stay hidden (two
+-- guides at once only confuse); they come back when you choose RestedXP.
+local RXP_FRAMES = { "RXPFrame", "RXPG_ARROW", "RXPActivePartyStepsFrame" }
+local rxpHidden, rxpHooked = {}, {}
+local function RXPWindows()
+    local list = {}
+    for _, name in ipairs(RXP_FRAMES) do
+        if _G[name] and _G[name].Hide then table.insert(list, _G[name]) end
+    end
+    local me = UnitName and UnitName("player")
+    if me and _G["RXPActiveStepsFrame" .. me] then table.insert(list, _G["RXPActiveStepsFrame" .. me]) end
+    local v2 = _G.RXPV2GuideWindow
+    if type(v2) == "table" and v2.frame then table.insert(list, v2.frame) end
+    -- every window RestedXP lists as its own (Active Targets, the item button, level splits...)
+    local rxp = _G.RXP
+    if type(rxp) == "table" and type(rxp.enabledFrames) == "table" then
+        local have = {}
+        for _, fr in ipairs(list) do have[fr] = true end
+        for _, fr in pairs(rxp.enabledFrames) do
+            if type(fr) == "table" and fr.Hide and not have[fr] then have[fr] = true; table.insert(list, fr) end
+        end
+    end
+    return list
+end
+local function QuietWanted()
+    return QCB.HasRXP() and QCB.UseJourney()
+end
+function QCB.QuietRXP()
+    if InCombatLockdown and InCombatLockdown() then return end
+    local want = QuietWanted()
+    for _, fr in ipairs(RXPWindows()) do
+        if want then
+            if not rxpHooked[fr] then
+                rxpHooked[fr] = true
+                fr:HookScript("OnShow", function(self)
+                    if QuietWanted() and not (InCombatLockdown and InCombatLockdown()) then
+                        rxpHidden[self] = true
+                        self:Hide()
+                    end
+                end)
+            end
+            if fr:IsShown() then rxpHidden[fr] = true; pcall(fr.Hide, fr) end
+        elseif rxpHidden[fr] then
+            rxpHidden[fr] = nil
+            pcall(fr.Show, fr)
+        end
+    end
+end
+if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(3, function() pcall(QCB.QuietRXP) end) end
 
 function QCB.CheckQuestGiver(event)
     if not QCB.quests then return end
@@ -1099,6 +1227,9 @@ function QCB.CheckQuestGiver(event)
             if q.questID then ids[q.questID] = true end
         end
         lastListGuid = guid
+        -- something to talk about first (Magistrate Marduke): the quest may come after it, so
+        -- this visit tells us nothing about what he offers
+        if C_GossipInfo.GetOptions and #(C_GossipInfo.GetOptions() or {}) > 0 then return end
     elseif event == "QUEST_GREETING" then
         for i = 1, (GetNumAvailableQuests and GetNumAvailableQuests() or 0) do
             local t = GetAvailableTitle(i)
@@ -1220,6 +1351,37 @@ SlashCmdList.QUESTWEAVER = function(msg)
         end
     elseif msg == "journey off" or msg == "journey pause" then
         if QCB.Journey then QCB.Journey.Pause() end
+    elseif msg == "endgame" or msg == "attune" or msg == "keys" then
+        -- /qw endgame: keys, attunements, Tier 0 and Tier 0.5
+        if QCB.OpenView then QCB.OpenView("endgame") end
+    elseif msg == "dungeon" or msg == "dungeons" or msg:match("^dungeons? ") then
+        -- /qw dungeon: the dungeons for your level; /qw dungeon <name>: add it (again: take it out)
+        local J = QCB.Journey
+        if not (J and QCB.EnsureIndex and QCB.EnsureIndex()) then return end
+        local want = msg:match("^dungeons?%s+(.+)$")
+        local list = J.DungeonsForLevel()
+        if not want then
+            if #list == 0 then QCB.Print("No dungeon quests for your level right now.") end
+            for _, d in ipairs(list) do
+                QCB.Print(("%s  (level %d-%d, %d quests)%s"):format(d.name, d.lo, d.hi, d.quests,
+                    J.IsDungeonGoal(d.id) and "  in your journey" or ""))
+            end
+            if #list > 0 then QCB.Print("/qw dungeon <name> adds one to your journey (again: takes it out).") end
+            return
+        end
+        for _, d in ipairs(list) do
+            if d.name:lower():find(want, 1, true) then
+                if J.IsDungeonGoal(d.id) then
+                    J.RemoveDungeon(d.id)
+                    QCB.Print("Taken out of your journey: " .. d.name)
+                else
+                    J.AddDungeon(d.id)
+                end
+                if QCB.Refresh then QCB.Refresh() end
+                return
+            end
+        end
+        QCB.Print(("No dungeon for your level matches \"%s\". /qw dungeon lists them."):format(want))
     elseif msg == "share" then
         if QCB.Share then QCB.Share.Show() end
     elseif msg == "report" then
@@ -1252,6 +1414,8 @@ SlashCmdList.QUESTWEAVER = function(msg)
         if QCB.Settings then QCB.Settings.Toggle() end
     elseif msg == "help" then
         QCB.Print("/qw journey - your personal guide  |  /qw journey off - pause it  |  /qw report, /qw share - help us fix steps")
+        QCB.Print("/qw dungeon - dungeons for your level  |  /qw dungeon <name> - add one to your journey")
+        QCB.Print("/qw endgame - keys, attunements, Tier 0 and Tier 0.5")
         QCB.Print("/qw - quest chains  |  /qw guide - guide popup  |  /qw plan - full guide plan  |  /qw settings")
         QCB.Print("/qw catchup - load catch-up guide  |  /qw back - back to zone guide  |  /qw clear - remove map pins")
         QCB.Print("/qw zoneguide - RestedXP guide for all quests in the zone you're in")

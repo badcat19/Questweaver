@@ -264,9 +264,9 @@ Journey.TargetPlace = TargetPlace
 -- Steps as you see them: steps at the same NPC become one, each with its lines
 ----------------------------------------------------------------------------------------------
 
--- a quest name; your goals get an orange diamond and "goal"
+-- a quest name; your goals get a diamond and "goal"
 local function Q(id)
-    if Journey.IsGoal and Journey.IsGoal(id) then return "|cffffb040<> " .. QCB.QuestName(id) .. " (goal)|r" end
+    if Journey.IsGoal and Journey.IsGoal(id) then return "|TInterface\\TargetingFrame\\UI-RaidTargetingIcon_3:12|t |cffffb040" .. QCB.QuestName(id) .. " (goal)|r" end
     return GOLD .. QCB.QuestName(id) .. "|r"
 end
 
@@ -322,7 +322,11 @@ local function GroupLines(g, compact)
     local lines = {}
     local s = g.steps[1]
     if g.npc then
-        table.insert(lines, ICON.talk .. (s.object and " Click " or " Talk to ") .. GREEN .. (g.who or "?") .. "|r")
+        -- someone inside a dungeon (Falrin Treeshaper in Dire Maul): the arrow stops at its
+        -- entrance, so say where they are
+        local inside = s.dungeon and QCB.DungeonName and QCB.DungeonName(s.dungeon)
+        table.insert(lines, ICON.talk .. (s.object and " Click " or " Talk to ") .. GREEN .. (g.who or "?") .. "|r"
+            .. (inside and (GREY .. " inside " .. inside .. "|r") or ""))
         for _, st in ipairs(g.steps) do
             if st.kind == "accept" then
                 local need = st.object and QCB.StartNeedsItem and QCB.StartNeedsItem(st.quest)
@@ -350,7 +354,8 @@ local function GroupLines(g, compact)
         local nl = NoteLine(s.quest, "accept")
         if nl then table.insert(lines, nl) end
     elseif s.kind == "objectives" then
-        table.insert(lines, ICON.dot .. Q(s.quest))
+        -- an elite outside a dungeon (Emberstrife): say so where you look while playing
+        table.insert(lines, ICON.dot .. ((s.group and not s.dungeon) and " |cffff9a3aGroup|r: " or "") .. Q(s.quest))
         local nl = NoteLine(s.quest, "objectives")
         if nl then table.insert(lines, nl) end
         for _, l in ipairs(ObjectiveLines(s, compact and 2 or nil)) do table.insert(lines, l) end
@@ -374,6 +379,8 @@ local function GroupLines(g, compact)
         end
     elseif s.kind == "level" then
         table.insert(lines, ICON.level .. (" Reach level %d %s(kill mobs on the way)|r"):format(s.level, GREY))
+    elseif s.kind == "farm" then
+        table.insert(lines, ICON.kill .. " |cffff9a3aGroup|r: " .. QCB.Journey.FarmText(s))
     end
     if compact then
         -- a short step in the list; a reward worth having always stays visible
@@ -855,7 +862,8 @@ Layout = function()
     else
         t.card.step:SetText("")
         t.card.text:SetText(GREY .. (plan and plan.error and ("Couldn't plan: " .. plan.error)
-            or "Nothing left to plan here. Level up, move to another zone, or press the refresh button.") .. "|r")
+            or (Journey.Manual and Journey.Manual() and "Your journey is empty. Type /qw and choose what to do: a zone, dungeons, keys and attunements."
+            or "Nothing left to plan here. Level up, choose a zone (/qw), or press the refresh button.")) .. "|r")
         t.card:SetHeight(math.max(44, 28 + t.card.text:GetStringHeight()))
         PinPlace(nil)
     end
@@ -980,7 +988,8 @@ local function BuildArrow()
         acc = 0
         local g = t and t.card and t.card.group
         local place, camp, camps = TargetPlace(g)
-        if not place then
+        -- inside a dungeon there's no map to point on: show nothing (it said "Feralas" in Dire Maul)
+        if not place or (IsInInstance and IsInInstance()) then
             self.tex:Hide(); self.done:Hide(); self.dist:SetText(""); self.name:SetText("")
             return
         end
@@ -993,7 +1002,8 @@ local function BuildArrow()
             if not self.wp and not camps then self.wp, self.via = PocketWaypoint(place) end
         end
         -- several camps: "Lazy Peon - camp 2/4"; the arrow moves on by itself, no check mark
-        self.name:SetText((place.name or "") .. (camps and ("  |cff9c8f76camp %d/%d|r"):format(camp, camps) or "")
+        local dn = place.dungeon and place.name ~= QCB.DungeonName(place.dungeon) and QCB.DungeonName(place.dungeon)
+        self.name:SetText((place.name or "") .. (dn and ("  |cff9c8f76(" .. dn .. " entrance)|r") or "") .. (camps and ("  |cff9c8f76camp %d/%d|r"):format(camp, camps) or "")
             .. (self.wp and ("  |cff9c8f76(" .. self.via .. ")|r") or ""))
         local _, d = Bearing(place)
         local angle = Bearing(self.wp or place)

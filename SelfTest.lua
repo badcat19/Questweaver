@@ -487,6 +487,43 @@ function SelfTest.Run()
         return { heroArt = QCB.heroArtUsed, parchment = QCB.parchmentUsed, textures = found, atlases = atlases }
     end)
 
+    -- Keys, attunements, Tier 0.5: what the game says about every quest of each chain, the items
+    -- you hold, and other quests by the same names you have done (WoW Forever has its own copies)
+    Test("Endgame progress", function()
+        local J = QCB.Journey
+        if not (J and J.ENDGAME and J.EndgameStatus) then return { note = "no journey" } end
+        local done = {}
+        if GetQuestsCompleted then
+            local t = {}
+            pcall(GetQuestsCompleted, t)
+            done = t
+        elseif C_QuestLog and C_QuestLog.GetAllCompletedQuestIDs then
+            for _, id in ipairs(C_QuestLog.GetAllCompletedQuestIDs() or {}) do done[id] = true end
+        end
+        local nDone = 0
+        for _ in pairs(done) do nDone = nDone + 1 end
+        local byName = {}
+        for id in pairs(done) do
+            local n = ns.DB.Quest.name and ns.DB.Quest.name(id)
+            if type(n) == "string" then byName[n] = byName[n] or {}; table.insert(byName[n], id) end
+        end
+        local out = { completedQuests = nDone }
+        for _, g in ipairs(J.ENDGAME) do
+            local st = J.EndgameStatus(g.key) or {}
+            local e = { item = g.item and (("%d: %d held (bags+bank)"):format(g.item, GetItemCount and GetItemCount(g.item, true) or -1)),
+                final = st.final, done = st.done, have = st.have, total = st.total, next = st.next, blocked = st.blocked, chain = {} }
+            for _, id in ipairs(st.chain or {}) do
+                local n = QCB.QuestName(id)
+                local others = {}
+                for _, o in ipairs(byName[n] or {}) do if o ~= id then table.insert(others, o) end end
+                table.insert(e.chain, ("%d %s: %s%s%s"):format(id, n, QCB.IsCompleted(id) and "done" or "not done",
+                    QCB.IsOnQuest(id) and ", in log" or "", #others > 0 and (", same name done: " .. table.concat(others, " ")) or ""))
+            end
+            out[g.key] = e
+        end
+        return out
+    end)
+
     report.passed, report.failed, report.unfinished = passed, failed, nil
     QuestweaverDB.selftest = report
     QCB.Print(("Self-test done: %d passed, %d failed. Type /reload so the results get saved.")

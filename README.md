@@ -15,7 +15,7 @@ Press **Start my journey** (or type `/qw journey`). Questweaver picks the best p
 - **It follows you.** Pick up a quest yourself, finish something early or wander off: the route fits it in.
 - **Less time on boats and zeppelins.** It finishes the good quests on your side of the world before sending you across the sea.
 - **Your race and class.** Class quests come from your own home town, when you can do them.
-- **You decide.** Right-click a step to skip it, do it next, do it later or leave it out. Right-click any quest in Questweaver to add it to your journey.
+- **You decide.** Right-click a step to skip it, do it next, do it later or leave it out. Add any quest or whole chain to your journey; "Start over" on the Journey page clears it.
 - **Better gear on the way.** A step whose quest gives an upgrade for you, or a bigger bag, tells you which reward to pick.
 - Automation (accept, hand in, take the flight) is off unless you turn it on.
 
@@ -25,7 +25,19 @@ Each zone's chains are drawn as a diagram: what unlocks what, what you've done a
 
 ### Quest rewards
 
-**Gear for me** lists quest rewards that are better than what you wear. Or browse bags (biggest first), weapons, armor, rings, necks, trinkets and cloaks.
+**Gear for me** lists quest rewards that are better than what you wear. Pick slots and stats with the icon buttons (several at once), or browse all rewards, bags (biggest first) and the rest. Tick **Want** on the rewards you're after and **Make my journey** plans them all in one route, dungeon quests included.
+
+### Quest chains into your journey
+
+Click **Add to journey** on an open chain, or right-click a chain or a quest, to add one quest, the whole chain, or the quest that gives a reward you want. Several chains share one route: what's close together is done together.
+
+### Level 60
+
+The **Endgame** page shows dungeon keys, attunements and Tier 0 / 0.5, what you've done and what's next, and can add them to your journey.
+
+### Looks
+
+With EllesmereUI installed, Questweaver uses its look (Options > AddOns > Questweaver > Look; pick Forever for the game's own look).
 
 ### With RestedXP *(optional)*
 
