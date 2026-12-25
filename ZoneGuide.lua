@@ -378,6 +378,17 @@ local function StartInfo(qid, zoneId, anywhere)
                 return { kind = "item", item = itemId, name = ItemName(itemId), mobs = { inside.name }, zone = inside.zone }
             end
         end
+        -- nothing says where to get it (a Craftsman's Writ, and it asks for crafted goods): only
+        -- when you have it already. The journey crossed the sea back and forth for these.
+        -- (not in a dungeon you chose, nor after an earlier quest: that one gives it)
+        local q = QCB.quests and QCB.quests[qid]
+        local after = q and ((q.preSingle and q.preSingle[1]) or (q.preGroup and q.preGroup[1]))
+        if not m and not after and not (DUNGEON_OK and DUNGEON_OK[qid]) then
+            local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+            if not f or (f(itemId) or 0) == 0 then
+                return nil, ("starts with %s, and the data doesn't say where to get it"):format(ItemName(itemId))
+            end
+        end
         local mobs, seen = {}, {}
         for _, n in ipairs(drops) do
             local name = get(Lib().Npc, "name", n)
@@ -541,6 +552,100 @@ end
 -- { done = {}, accepted = {}, ready = {} } quest ids those steps will have handled
 local ASSUME
 local function Done(id) return QCB.IsCompleted(id) or (ASSUME ~= nil and ASSUME.done[id] == true) end
+
+local function HasItem(id, n)
+    local f = (C_Item and C_Item.GetItemCount) or GetItemCount
+    return f ~= nil and (f(id) or 0) >= (n or 1)
+end
+
+-- What a quest needs you to get BEFORE its objective can be done: Samuel's Remains (from Samuel
+-- Fipps) before you can bury them at Marla's Grave. The data lists only the grave as the
+-- objective and the item apart (requiredSourceItems). One entry per place to go:
+-- { items = { {id, name} }, loc, points, mobs, things, level, elite, each }
+-- each: one item per objective (a Sunscale Feather for each of three nests)
+-- how many, where it's more than one (the quest data doesn't say): Cyclonian's three charms,
+-- Aquementas' claws, the shellfish Jinar'Zillen trades for a fish
+local PREP_COUNT = { [4479] = 8, [4480] = 8, [4481] = 8, [11172] = 11, [13545] = 10 }
+local PREP_NEAR = 150 -- yards: items this close together are one stop
+local function PrepInfo(qid, objLoc)
+    local lib = Lib()
+    local req = get(lib.Quest, "requiredSourceItems", qid)
+    if type(req) ~= "table" or not (objLoc and objLoc.pos) then return {} end
+    local obj = get(lib.Quest, "objectives", qid) or {}
+    local skip, target = {}, {}
+    for _, it in ipairs(obj[3] or {}) do
+        local oid = it[1]
+        skip[oid] = true -- an objective of its own: it has a step already
+        for _, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do target["npc" .. n] = true end
+        for _, o in ipairs(get(lib.Item, "objectDrops", it[1]) or {}) do target["object" .. o] = true end
+    end
+    for _, c in ipairs(obj[1] or {}) do target["npc" .. tostring(c[1])] = true end
+    for _, kc in ipairs(obj[5] or {}) do for _, n in ipairs(kc[1] or {}) do target["npc" .. n] = true end end
+    for _, o in ipairs(obj[2] or {}) do target["object" .. tostring(o[1])] = true end
+    local given = get(lib.Quest, "sourceItemId", qid) -- handed to you with the quest
+    local had = ASSUME and ASSUME.collected or {}
+    local out, zone = {}, ZoneOf(objLoc.zone)
+    for _, item in ipairs(req) do
+        if type(item) == "number" and not skip[item] and item ~= given and not had[item]
+            and not (QCB.IsOnQuest(qid) and HasItem(item, PREP_COUNT[item])) then
+            skip[item] = true
+            local npcs, objs, same = {}, {}, false
+            for i, n in ipairs(get(lib.Item, "npcDrops", item) or {}) do
+                if i <= 8 then table.insert(npcs, n) end
+                if target["npc" .. n] then same = true end
+            end
+            for i, o in ipairs(get(lib.Item, "objectDrops", item) or {}) do
+                if i <= 4 then table.insert(objs, o) end
+                if target["object" .. o] then same = true end
+            end
+            -- in the objective's own zone if it can be had there, else where most of it is
+            local pts = SpawnPoints("npc", npcs, zone, {})
+            SpawnPoints("object", objs, zone, pts)
+            if #pts == 0 then
+                local all, count, best = SpawnPoints("npc", npcs, nil, {}), {}, nil
+                SpawnPoints("object", objs, nil, all)
+                for _, p in ipairs(all) do
+                    local z = ZoneOf(p.zone)
+                    count[z] = (count[z] or 0) + 1
+                    if not best or count[z] > count[best] then best = z end
+                end
+                for _, p in ipairs(all) do if ZoneOf(p.zone) == best then table.insert(pts, p) end end
+            end
+            local loc = not same and Medoid(pts)
+            if loc and loc.pos and loc.pos.cont == objLoc.pos.cont then
+                local e
+                for _, x in ipairs(out) do
+                    local d = Catchup().Distance(x.loc.pos, loc.pos)
+                    if d and d <= PREP_NEAR then e = x; break end
+                end
+                if not e then
+                    e = { items = {}, loc = loc, points = {}, mobs = {}, things = {}, seen = {} }
+                    table.insert(out, e)
+                end
+                table.insert(e.items, { id = item, name = ItemName(item), n = PREP_COUNT[item] })
+                for _, p in ipairs(pts) do
+                    table.insert(e.points, p)
+                    local list = p.kind == "npc" and e.mobs or e.things
+                    if p.name and not e.seen[p.name] and #list < 3 then e.seen[p.name] = true; table.insert(list, p.name) end
+                    if p.kind == "npc" and not e.seen[p.id] then
+                        e.seen[p.id] = true
+                        -- the easiest mob that has it
+                        local lv, rank = get(lib.Npc, "maxLevel", p.id), get(lib.Npc, "rank", p.id)
+                        if type(lv) == "number" and lv > 0 and (not e.level or lv < e.level) then
+                            e.level, e.elite = lv, (rank == 1 or rank == 2 or rank == 3) or nil
+                        end
+                    end
+                end
+            end
+        end
+    end
+    for _, e in ipairs(out) do
+        e.seen = nil
+        e.each = (#out == 1 and #e.items == 1 and #(obj[2] or {}) > 1) or nil
+    end
+    return out
+end
+ZoneGuide.PrepInfo = PrepInfo
 
 -- A place inside a dungeon has no spot on the world map: use the dungeon's entrance (that's
 -- where you go). Marks the place with the dungeon's name.
@@ -1113,7 +1218,8 @@ end
 -- 2) Tasks and their order rules
 ----------------------------------------------------------------------------------------------
 
-local KIND_RANK = { A = 1, T = 2, C = 3 }
+-- A accept, P get an item the objectives need, C objectives, T turn in
+local KIND_RANK = { A = 1, T = 2, C = 3, P = 3 }
 
 local function MakeTasks(cand, acceptOnly)
     local tasks, runs = {}, {}
@@ -1133,6 +1239,12 @@ local function MakeTasks(cand, acceptOnly)
         if c.obj.count > 0 and not done then
             local loc = c.obj.loc
             g.C = { id = id, kind = "C", loc = loc, pos = loc and loc.pos, group = g }
+            g.P = {}
+            for _, e in ipairs(PrepInfo(id, loc)) do
+                local p = { id = id, kind = "P", loc = e.loc, pos = e.loc.pos, group = g, prep = e }
+                table.insert(g.P, p)
+                table.insert(tasks, p)
+            end
             table.insert(tasks, g.C)
         end
         g.T = { id = id, kind = "T", loc = c.finish, pos = c.finish and c.finish.pos, group = g }
@@ -1168,6 +1280,10 @@ local function MakeTasks(cand, acceptOnly)
             -- nothing after the pickup
         elseif g.C then
             if g.A then table.insert(g.C.preds, g.A) end
+            for _, p in ipairs(g.P or {}) do
+                if g.A then table.insert(p.preds, g.A) end
+                table.insert(g.C.preds, p)
+            end
             table.insert(g.T.preds, g.C)
         elseif g.A then
             table.insert(g.T.preds, g.A)
@@ -1282,7 +1398,103 @@ end
 -- journey: a route you follow as you go, so finishing what you started matters more than the
 -- shortest total walk. A turn-in gets cheaper the longer it has been waiting, objectives of a
 -- quest you already have beat accepting new ones far away.
-local function Greedy(tasks, startPos, journey, startZone)
+-- stayIn: { [zone] = true }, the zones you chose at the top level: a step of their quests in any
+-- other zone (a hand-in in Winterspring) waits until nothing is left to do in them. goals: quests
+-- this doesn't hold back.
+local AWAY_COST = 5e4
+local E = function(n, d) return (os and os.getenv and tonumber(os.getenv(n) or "")) or d end
+local USE_ROAM, HUNT = E("QW_ROAM", 1), E("QW_HUNT", 1200)
+local WAYS = { { wait = E("QW_WAIT", 0.25), floor = E("QW_FLOOR", 0) }, { wait = 0.25, floor = 0.4 }, { wait = 0, floor = 0 }, { wait = 0.1, floor = 0 } }
+local TRY, MEANW = E("QW_TRY", 1), E("QW_MEANW", 2)
+
+-- Roaming mobs: raptors, plainstriders and zhevras live all over the Barrens, not in one camp.
+-- You kill them while you walk between other quests, so their quest is no trip of its own.
+-- A quest counts as roaming when everything it needs is found in many places far apart.
+local ROAM_SPOT, ROAM_SPOTS, ROAM_SPAN, CELL = 140, 12, 1500, 100
+local roamCache = {}
+function ZoneGuide.RoamFor(id)
+    if roamCache[id] ~= nil then return roamCache[id] or nil end
+    roamCache[id] = false
+    local q = QCB.quests and QCB.quests[id]
+    local ok, o = pcall(ObjectiveInfo, id, q and q.zone)
+    if not ok or type(o) ~= "table" or o.dungeon or type(o.points) ~= "table" or #o.points < ROAM_SPOTS then return nil end
+    local needs = {}
+    for _, p in ipairs(o.points) do
+        if not p.pos or p.pos.cont ~= o.points[1].pos.cont then return nil end
+        local n = p.need or "?"
+        needs[n] = needs[n] or {}
+        table.insert(needs[n], p)
+    end
+    for _, list in pairs(needs) do
+        local spots, span = {}, 0
+        for _, p in ipairs(list) do
+            local new = true
+            for _, s in ipairs(spots) do if Dist(s, p.pos) < ROAM_SPOT then new = false; break end end
+            if new then
+                for _, s in ipairs(spots) do span = math.max(span, Dist(s, p.pos)) end
+                spots[#spots + 1] = p.pos
+            end
+        end
+        if #spots < ROAM_SPOTS or span < ROAM_SPAN then return nil end
+    end
+    local cells = {}
+    for _, p in ipairs(o.points) do
+        local cx, cy = math.floor(p.pos.x / CELL), math.floor(p.pos.y / CELL)
+        for x = cx - 1, cx + 1 do for y = cy - 1, cy + 1 do cells[x * 10000 + y] = true end end
+    end
+    roamCache[id] = { points = o.points, cells = cells, cont = o.points[1].pos.cont }
+    return roamCache[id]
+end
+-- Yards of the way from a to b where its mobs are around you
+function ZoneGuide.RoamAlong(r, a, b)
+    if not a or not b or a.cont ~= r.cont or b.cont ~= r.cont then return 0 end
+    local d = Dist(a, b)
+    local n = math.floor(d / CELL)
+    local along = 0
+    for i = 1, n do
+        local f = (i - 0.5) / n
+        local x, y = math.floor((a.x + (b.x - a.x) * f) / CELL), math.floor((a.y + (b.y - a.y) * f) / CELL)
+        if r.cells[x * 10000 + y] then along = along + CELL end
+    end
+    return along
+end
+ZoneGuide.HUNT = HUNT
+
+-- A quest that gives next to nothing at your level any more (Ride to Orgrimmar, level 10, at 19: 83
+-- XP) and leads to nothing better: fine when you're there anyway, not worth a trip. Class quests
+-- and your goals always are.
+local LOW_WORTH = E("QW_LOW", 0.25)
+local leadsTo
+function ZoneGuide.LowWorth(id, level)
+    if LOW_WORTH <= 0 or level >= 60 then return false end
+    if not leadsTo then
+        leadsTo = {}
+        for cid, q in pairs(QCB.quests or {}) do
+            for _, list in ipairs({ q.preSingle or {}, q.preGroup or {} }) do
+                for _, p in ipairs(list) do leadsTo[p] = leadsTo[p] or {}; table.insert(leadsTo[p], cid) end
+            end
+        end
+    end
+    local enough = LOW_WORTH * (TYPICAL_XP[level] or 0)
+    local seen = {}
+    local function worth(q, depth)
+        if seen[q] or depth > 6 then return false end
+        seen[q] = true
+        local quest = QCB.quests[q]
+        if not quest or (depth > 0 and (QCB.IsCompleted(q) or (quest.req or 0) > level + 3)) then return false end
+        local c = get(Lib().Quest, "requiredClasses", q)
+        if type(c) == "number" and c ~= 0 then return true end
+        if QCB.GoalNeeds and QCB.GoalNeeds(q) then return true end
+        if QuestXPAt(q, level) >= enough then return true end
+        for _, n in ipairs(leadsTo[q] or {}) do if worth(n, depth + 1) then return true end end
+        local nx = get(Lib().Quest, "nextQuestInChain", q)
+        return nx and worth(nx, depth + 1) or false
+    end
+    return not worth(id, 0)
+end
+
+local function Greedy(tasks, startPos, journey, startZone, stayIn, goals, way)
+    way = way or WAYS[1]
     local done, seq = {}, {}
     local sim = NewSim()
     local cur = startPos
@@ -1303,13 +1515,23 @@ local function Greedy(tasks, startPos, journey, startZone)
         end
     end
     for _, t in ipairs(tasks) do if t.run then mark(t) end end
+    local roam, along, spots = {}, {}, {}
+    local low, lowAt = {}, nil
+    if journey and USE_ROAM > 0 then
+        for _, t in ipairs(tasks) do
+            local r = t.kind == "C" and not t.run and not t.group.c.elite and t.pos and ZoneGuide.RoamFor(t.id)
+            if r and r.cont == t.pos.cont then roam[t], along[t] = r, 0 end
+        end
+    end
     while remaining > 0 do
-        local best, bestCost, gated, overLog, overCost
+        local best, bestCost, gated, overLog, overCost, bestSpot
         -- in a pocket (a crag, a hilltop, a cave): what's in there comes first, you don't walk
         -- all the way out and back in
         local here = PocketOf(cur)
+        if lowAt ~= sim.level then low, lowAt = {}, sim.level end
         for _, t in ipairs(tasks) do
             if not done[t] then
+                if journey and low[t.id] == nil then low[t.id] = ZoneGuide.LowWorth(t.id, sim.level) end
                 local ok = true
                 for _, p in ipairs(t.preds) do if not done[p] then ok = false; break end end
                 if ok then
@@ -1321,22 +1543,42 @@ local function Greedy(tasks, startPos, journey, startZone)
                         -- cost nothing, so they come right after accepting
                         local unknownFree = t.kind == "C" or (t.kind == "A" and t.loc and t.loc.kind == "item")
                         local d = Walk(cur, t.pos) or (t.pos == nil and unknownFree and 0) or 1e6
+                        local spot
+                        if roam[t] and cur and cur.cont == roam[t].cont then
+                            -- the nearest place they live, and the hunt that's still left
+                            local bd
+                            for _, p in ipairs(roam[t].points) do
+                                local pd = Dist(cur, p.pos)
+                                if not bd or pd < bd then spot, bd = p, pd end
+                            end
+                            d = bd + math.max(0, HUNT - along[t])
+                        end
                         -- another continent: it waits until nothing on this one is left, then
                         -- everything over there is done together (no boat for one hand-in)
                         local overSea = cur and t.pos and cur.cont ~= nil and t.pos.cont ~= nil and cur.cont ~= t.pos.cont
-                        if journey and d < 1e6 and not overSea then
+                        local goesOut = false
+                        if stayIn and t.pos and not t.run and not (goals and goals[t.id]) and stayIn[t.group.c.q.zone or 0] then
+                            local z = t.loc and t.loc.zone and ZoneOf(t.loc.zone)
+                            goesOut = z ~= nil and not stayIn[z] and z ~= curZone
+                        end
+                        if goesOut then
+                            d = d + AWAY_COST
+                        elseif journey and d < 1e6 and not overSea then
                             readySince[t] = readySince[t] or #seq
                             local waited = #seq - readySince[t]
                             if t.kind == "T" and t.group.c.obj and t.group.c.obj.count == 0 and not t.group.c.ready then
                                 -- a delivery (A Peon's Burden: carry it to the innkeeper): it rides
                                 -- along until you get there anyway; no rushing off to hand it in
+                            elseif low[t.id] and t.kind == "T" then
+                                -- hardly any XP: waiting doesn't make it more urgent
+                                d = d * 0.6
                             elseif t.kind == "T" then
-                                d = d * 0.6 / (1 + 0.25 * waited)
+                                d = d * 0.6 * math.max(way.floor, 1 / (1 + way.wait * waited))
                             elseif t.run then
                                 -- a dungeon run with everything picked up: soon, while its
                                 -- quests are still your level (cheaper the longer it waits)
                                 d = d * 0.5 / (1 + 0.5 * waited)
-                            elseif t.kind == "C" then
+                            elseif t.kind == "C" or t.kind == "P" then
                                 d = d * (t.group.c.onQuest and 0.6 or 0.8)
                             end
                         end
@@ -1346,7 +1588,7 @@ local function Greedy(tasks, startPos, journey, startZone)
                         if here and t.pos and d < 1e6 and Inside(here, t.pos) then d = d * 0.05 end
                         -- mobs above you: later in the route, the further above the later
                         -- (starting-zone mobs, level 6 and below, count two lower: the valley in one go)
-                        local mob = t.kind == "C" and not t.run and MobLevel(t.id)
+                        local mob = (t.kind == "C" and not t.run and MobLevel(t.id)) or (t.prep and t.prep.level)
                         local over = mob and (mob - sim.level - (mob <= 6 and 2 or 0)) or 0
                         if over > 0 then d = d + MOB_COST * over end
                         local cost = d + KIND_RANK[t.kind]
@@ -1354,7 +1596,7 @@ local function Greedy(tasks, startPos, journey, startZone)
                             -- log full: only if nothing else can be done
                             if not overLog or cost < overCost then overLog, overCost = t, cost end
                         elseif not best or cost < bestCost or (cost == bestCost and t.id < best.id) then
-                            best, bestCost = t, cost
+                            best, bestCost, bestSpot = t, cost, spot
                         end
                     end
                 end
@@ -1375,13 +1617,22 @@ local function Greedy(tasks, startPos, journey, startZone)
             done[best] = true
             remaining = remaining - 1
             table.insert(seq, best)
-            if best.pos then cur = best.pos end
+            local at = best.pos
+            if bestSpot then at = bestSpot.pos; spots[best] = bestSpot end
+            for t in pairs(roam) do
+                if not done[t] and at then
+                    local mine = true
+                    for _, p in ipairs(t.preds) do if not done[p] or p == best then mine = false; break end end
+                    if mine then along[t] = along[t] + ZoneGuide.RoamAlong(roam[t], cur, at) end
+                end
+            end
+            if at then cur = at end
             if curZone and tz then curZone = tz end
             landed = nil
             if best.kind == "T" then AddXP(sim, QuestXPAt(best.id, sim.level) * KILL_XP_FACTOR) end
         end
     end
-    return seq
+    return seq, spots
 end
 
 ----------------------------------------------------------------------------------------------
@@ -1533,6 +1784,7 @@ end
 local function Detour(seq, startPos, group)
     local mine = {}
     for _, k in ipairs({ "A", "C", "T" }) do if group[k] then mine[group[k]] = true end end
+    for _, p in ipairs(group.P or {}) do mine[p] = true end
     local with, without, cur, cur2 = 0, 0, startPos, startPos
     for _, t in ipairs(seq) do
         if t.pos then
@@ -1666,6 +1918,13 @@ local function Write(seq, zoneId, cand, nextGuide, guideName)
                     table.insert(lines, C.GiverLine(loc, t.id, true))
                 end
                 table.insert(lines, ("    .accept %d >>Accept %s"):format(t.id, qname))
+            elseif t.kind == "P" then
+                local e, names = t.prep, {}
+                for _, it in ipairs(e.items) do table.insert(names, Clean(it.name)) end
+                local from = #e.mobs > 0 and (" from |cRXP_ENEMY_" .. Clean(table.concat(e.mobs, ", ")) .. "|r") or ""
+                table.insert(lines, ("    >>Get |cRXP_LOOT_%s|r%s for |cRXP_WARN_%s|r"):format(table.concat(names, ", "), from, qname))
+                for _, it in ipairs(e.items) do table.insert(lines, ("    .collect %d,%d,%d"):format(it.id, it.n or 1, t.id)) end
+                for _, m in ipairs(e.mobs) do table.insert(lines, "    .mob " .. CleanArg(m)) end
             elseif t.kind == "C" then
                 local o = c.obj
                 local opens = {}
@@ -1945,6 +2204,77 @@ ZoneGuide.NearTrainer, ZoneGuide.Place = NearTrainer, Place
 -- The spots of a quest's objectives (worked out when the arrow needs them): spawns grouped
 -- into camps, each knowing which parts it has (Raider's Bow, Kul Tiras Marine) and the names of
 -- the mobs there, so the arrow can skip what's done and move on from an empty camp
+-- Quest items with no source among these points: Call of Fire's Reagent Pouch drops in Durotar,
+-- its Fire Tar only in the Barrens. Adds where they drop: the nearest zone that has them, from
+-- the easier mobs.
+local EASY_LEVELS = 4
+local function AddMissingItems(qid, points)
+    local ref = points[1] and points[1].pos
+    local lib = Lib()
+    local obj = get(lib.Quest, "objectives", qid) or {}
+    if not ref then return end
+    local have = {}
+    for _, p in ipairs(points) do if p.need then have[p.need] = true end end
+    for _, it in ipairs(obj[3] or {}) do
+        local name = get(lib.Item, "name", it[1])
+        if name and not have[name] then
+            have[name] = true
+            local npcs, objs, levels, easiest = {}, {}, {}, nil
+            for i, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do
+                if i > 8 then break end
+                table.insert(npcs, { id = n, need = name })
+                local lv = get(lib.Npc, "minLevel", n)
+                if type(lv) == "number" and lv > 0 then
+                    levels[n] = lv
+                    if not easiest or lv < easiest then easiest = lv end
+                end
+            end
+            for i, o in ipairs(get(lib.Item, "objectDrops", it[1]) or {}) do
+                if i > 4 then break end
+                table.insert(objs, { id = o, need = name })
+            end
+            local all = SpawnPoints("npc", npcs, nil, {})
+            SpawnPoints("object", objs, nil, all)
+            local usable, near, nearD = {}, nil, nil
+            for _, p in ipairs(all) do
+                local lv = p.kind == "npc" and levels[p.id]
+                if p.pos and not (lv and lv > easiest + EASY_LEVELS) then
+                    table.insert(usable, p)
+                    local d = Dist(ref, p.pos) or 1e9
+                    if not nearD or d < nearD then near, nearD = ZoneOf(p.zone), d end
+                end
+            end
+            for _, p in ipairs(usable) do if ZoneOf(p.zone) == near then table.insert(points, p) end end
+        end
+    end
+end
+
+-- Quest items a friendly NPC gives you (Kor'ghan's antidote, the Warsong Reports): who to talk
+-- to, { [name] = item name }, or nil. They aren't mobs to kill.
+local talkCache = {}
+function ZoneGuide.TalkTo(qid)
+    if talkCache[qid] == nil then
+        local lib = Lib()
+        local side = (UnitFactionGroup("player") or ""):sub(1, 1)
+        local out = {}
+        local obj = get(lib.Quest, "objectives", qid)
+        for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do
+            local item, names, all = get(lib.Item, "name", it[1]), {}, true
+            for _, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do
+                local f = get(lib.Npc, "friendlyToFaction", n)
+                if side ~= "" and type(f) == "string" and f:find(side, 1, true) then
+                    table.insert(names, get(lib.Npc, "name", n))
+                else
+                    all = false
+                end
+            end
+            if all and item then for _, name in ipairs(names) do out[name] = item end end
+        end
+        talkCache[qid] = next(out) ~= nil and out or false
+    end
+    return talkCache[qid] or nil
+end
+
 local spotsCache = {}
 function ZoneGuide.SpotsFor(qid)
     if spotsCache[qid] ~= nil then return spotsCache[qid] or nil end
@@ -1953,6 +2283,7 @@ function ZoneGuide.SpotsFor(qid)
     if q then ok, o = pcall(ObjectiveInfo, qid, q.zone) end
     if not (ok and o and o.points and #o.points > 0) then ok, o = pcall(ObjectiveInfo, qid, nil, true) end
     local points = ok and o and o.points or {}
+    pcall(AddMissingItems, qid, points)
     local clusters = {}
     for _, p in ipairs(points) do
         local best, bestD
@@ -1963,18 +2294,23 @@ function ZoneGuide.SpotsFor(qid)
         if best then table.insert(best.pts, p) else table.insert(clusters, { first = p, pts = { p } }) end
     end
     table.sort(clusters, function(a, b) return #a.pts > #b.pts end)
-    local out = {}
+    -- the ten biggest, and after those only a spot with something none of them has
+    local out, covered = {}, {}
     for _, c in ipairs(clusters) do
-        if #out >= 10 then break end
-        local m = Medoid(c.pts) or c.first
-        local spot = { zone = m.zone, x = m.x, y = m.y, needs = {}, names = {}, npc = false, size = #c.pts }
-        for _, p in ipairs(c.pts) do
-            if p.need then spot.needs[p.need] = true end
-            if p.name then spot.names[p.name] = true end
-            if p.kind == "npc" then spot.npc = true end
-            spot.name = spot.name or p.name
+        local new = false
+        for _, p in ipairs(c.pts) do if p.need and not covered[p.need] then new = true end end
+        if #out < 10 or new then
+            for _, p in ipairs(c.pts) do if p.need then covered[p.need] = true end end
+            local m = Medoid(c.pts) or c.first
+            local spot = { zone = m.zone, x = m.x, y = m.y, needs = {}, names = {}, npc = false, size = #c.pts }
+            for _, p in ipairs(c.pts) do
+                if p.need then spot.needs[p.need] = true end
+                if p.name then spot.names[p.name] = true end
+                if p.kind == "npc" then spot.npc = true end
+                spot.name = spot.name or p.name
+            end
+            table.insert(out, spot)
         end
-        table.insert(out, spot)
     end
     spotsCache[qid] = #out > 0 and out or false
     return #out > 0 and out or nil
@@ -1985,6 +2321,7 @@ end
 --               have handled (the journey's locked steps); planned as if that already happened
 --   startPos  = world position this part starts from (else where you stand)
 --   startZone = zone it starts in (else your zone)
+--   stayIn, goals = { [zone] = true }, { [id] = true }: see Greedy
 --   acceptOnly = { [id] = true }: only pick these up (the rest is on another continent)
 -- Training is not planned here: the journey adds it when you really reach the level.
 function ZoneGuide.PlanSteps(ids, opts)
@@ -2004,7 +2341,31 @@ function ZoneGuide.PlanSteps(ids, opts)
     local tasks = MakeTasks(cand, opts.acceptOnly)
     ASSUME = nil
     if #tasks == 0 then return {}, excluded, cand end
-    local seq = Greedy(tasks, startPos, true, opts.startZone or QCB.PlayerZone())
+    local seq, spots = Greedy(tasks, startPos, true, opts.startZone or QCB.PlayerZone(), opts.stayIn, opts.goals)
+    if TRY > 1 and startPos then
+        -- the walk, and how soon the hand-ins come
+        local function Score(q, sp)
+            local tot, cur, sum, n, al, got = 0, startPos, 0, 0, {}, {}
+            for _, t in ipairs(q) do
+                local at = sp[t] and sp[t].pos or t.pos
+                if at then
+                    for id, r in pairs(got) do al[id] = al[id] + ZoneGuide.RoamAlong(r, cur, at) end
+                    tot = tot + (Walk(cur, at) or 0); cur = at
+                end
+                local r = USE_ROAM > 0 and not t.run and ZoneGuide.RoamFor(t.id)
+                if r and (t.kind == "A" or (t.kind == "C" and not al[t.id])) then got[t.id], al[t.id] = r, al[t.id] or 0 end
+                if r and t.kind == "C" then tot = tot + math.max(0, HUNT - al[t.id]); got[t.id] = nil end
+                if t.kind == "T" then sum, n = sum + tot, n + 1 end
+            end
+            return tot + MEANW * (n > 0 and sum / n or 0)
+        end
+        local best = Score(seq, spots)
+        for w = 2, math.min(TRY, #WAYS) do
+            local other, sp = Greedy(tasks, startPos, true, opts.startZone or QCB.PlayerZone(), opts.stayIn, opts.goals, WAYS[w])
+            local sc = #other == #seq and Score(other, sp)
+            if sc and sc < best * 0.99 then seq, spots, best = other, sp, sc end
+        end
+    end
     if #seq < #tasks then
         -- circular prerequisites in the data: leave those quests out
         local placed, broken = {}, {}
@@ -2072,7 +2433,7 @@ function ZoneGuide.PlanSteps(ids, opts)
     local curZone, curPos = opts.startZone or QCB.PlayerZone(), startPos
     for _, t in ipairs(seq) do
         local c = t.group.c
-        local loc = t.loc
+        local loc = spots[t] or t.loc
         local tz = loc and loc.zone and ZoneOf(loc.zone)
         local tPos = loc and loc.pos
         if tz and tz ~= curZone and not QCB.IsDungeon(tz) then
@@ -2113,8 +2474,17 @@ function ZoneGuide.PlanSteps(ids, opts)
             s.kind = "accept"
             if loc and loc.kind == "item" then s.fromItem = loc.name; s.mobs = loc.mobs end
             if loc and loc.kind == "object" then s.object = true end
+        elseif t.kind == "P" then
+            -- first the item, then the objective it's for
+            local e = t.prep
+            s.kind = "collect"
+            s.items, s.mobs, s.things, s.each = e.items, e.mobs, e.things, e.each
+            if e.elite then s.group = true end
+            local lv = e.level or 0
+            s.needLevel = (e.elite or lv == 0) and 0 or (lv - MOB_ABOVE - (lv <= 6 and 2 or 0))
         elseif t.kind == "C" then
             s.kind = "objectives"
+            if USE_ROAM > 0 and not s.dungeon and ZoneGuide.RoamFor(t.id) then s.roam = true end
             if need > 0 and not s.group then s.needLevel = need end
             local o = c.obj
             s.mobs, s.things, s.useItems, s.text, s.trigger = o.mobs, o.things, o.useItems, o.text, o.trigger

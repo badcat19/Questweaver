@@ -97,14 +97,21 @@ local function MapSize(uiMap)
     return w, h
 end
 
--- Direction from you to a place in your zone (radians, counter-clockwise from straight ahead)
--- and the distance in yards. No direction when it's in another zone.
+-- Direction from you to a place (radians, counter-clockwise from straight ahead) and the distance
+-- in yards. In another zone: straight towards it. No direction when it's on another continent.
 local function Bearing(place)
     if not place or not C_Map or not C_Map.GetBestMapForUnit then return nil end
     local C = QCB.Catchup
-    local dist = C.Distance(C.PlayerWorldPos(), C.WorldPos(place))
+    local here, there = C.PlayerWorldPos(), C.WorldPos(place)
+    local dist = C.Distance(here, there)
     local uiMap = C_Map.GetBestMapForUnit("player")
-    if not uiMap or uiMap ~= QCB.UiMapForArea(place.zone) or not GetPlayerFacing then return nil, dist end
+    if not uiMap or not GetPlayerFacing then return nil, dist end
+    if uiMap ~= QCB.UiMapForArea(place.zone) then
+        -- another map (Orgrimmar from Durotar): world positions, x grows north, y grows west
+        local facing = GetPlayerFacing()
+        if not (here and there and here.cont == there.cont and facing) then return nil, dist end
+        return math.atan2(there.y - here.y, there.x - here.x) - facing, dist
+    end
     local pos = C_Map.GetPlayerMapPosition(uiMap, "player")
     if not pos then return nil, dist end
     local px, py = pos.x, pos.y
@@ -117,6 +124,7 @@ local function Bearing(place)
     -- map: x grows east, y grows south. Facing: 0 = north, counter-clockwise.
     return math.atan2(-east, -south) - facing, dist
 end
+Journey.Bearing = Bearing
 
 -- A step inside a pocket (Spirit Rock up its hidden path, Kolkar Crag): the arrow first leads
 -- to the way out of the pocket you're in, then to the way into the step's pocket.
@@ -211,6 +219,7 @@ local function TargetPlace(g)
     local spots = QCB.ZoneGuide.SpotsFor(s.quest)
     if not spots then return g.place end
     local done = DoneTexts(s.quest)
+    local talk = QCB.ZoneGuide.TalkTo(s.quest) -- people to talk to: they stay where they are
     -- the spots with something left to do
     local open, isOpen = {}, {}
     for i, sp in ipairs(spots) do
@@ -235,7 +244,7 @@ local function TargetPlace(g)
     if not (cur and isOpen[cur]) then cur = nearest(here); emptySince[s.quest] = nil end
     local sp = spots[cur]
     local d = C.Distance(here, C.WorldPos(sp))
-    if d and d < CAMP_REACHED and sp.npc and #open > 1 then
+    if d and d < CAMP_REACHED and sp.npc and #open > 1 and not (talk and talk[sp.name]) then
         -- here: the mobs you still need around? stay; none for a few seconds? the next spot
         local wanted = {}
         for n in pairs(sp.names) do if not IsDone(n, done) then wanted[n] = true end end
@@ -253,7 +262,7 @@ local function TargetPlace(g)
     campAt[s.quest] = cur
     -- named after something you still need there
     for n in pairs(sp.names) do if not IsDone(n, done) then sp.name = n; break end end
-    if #open < 2 then return sp end
+    if #open < 2 or (talk and talk[sp.name]) then return sp end
     local n = 0
     for k, i in ipairs(open) do if i == cur then n = k end end
     return sp, n, #open
@@ -276,14 +285,24 @@ local function ObjectiveLines(s, max)
     local out = {}
     if s.quest and C_QuestLog.GetQuestObjectives then
         local objs = C_QuestLog.GetQuestObjectives(s.quest)
+        -- what's left first: a short list (max) must not show only the finished ones
+        local done = {}
         for _, o in ipairs(type(objs) == "table" and objs or {}) do
             if o.text and o.text ~= "" then
-                table.insert(out, ICON.kill .. " " .. (o.finished and (GREEN .. o.text .. "|r") or o.text))
+                if o.finished then table.insert(done, ICON.kill .. " " .. GREEN .. o.text .. "|r")
+                else table.insert(out, ICON.kill .. " " .. o.text) end
             end
         end
+        for _, l in ipairs(done) do table.insert(out, l) end
     end
     if #out == 0 then
-        if s.mobs and #s.mobs > 0 then
+        local talk = s.quest and QCB.ZoneGuide.TalkTo(s.quest)
+        if talk then
+            local names = {}
+            for n in pairs(talk) do table.insert(names, n) end
+            table.sort(names)
+            table.insert(out, ICON.talk .. " Talk to " .. GREEN .. table.concat(names, ", ") .. "|r")
+        elseif s.mobs and #s.mobs > 0 then
             table.insert(out, ICON.kill .. " Kill |cffff7060" .. table.concat(s.mobs, ", ") .. "|r")
         elseif s.things and #s.things > 0 then
             table.insert(out, ICON.kill .. " Loot/use |cff7db8ff" .. table.concat(s.things, ", ") .. "|r")
@@ -294,6 +313,8 @@ local function ObjectiveLines(s, max)
     while max and #out > max do table.remove(out) end
     return out
 end
+
+Journey.ObjectiveLines = ObjectiveLines
 
 -- A reward worth having (an upgrade for you, a bigger bag): one line under the quest
 local function RewardLine(qid, choosing)
@@ -353,6 +374,15 @@ local function GroupLines(g, compact)
         table.insert(lines, ICON.accept .. " Use it to accept " .. Q(s.quest))
         local nl = NoteLine(s.quest, "accept")
         if nl then table.insert(lines, nl) end
+    elseif s.kind == "collect" then
+        -- the item first, then the objective it's for (Samuel's Remains, then Marla's Grave)
+        table.insert(lines, ICON.dot .. (s.group and " |cffff9a3aGroup|r: " or "") .. Q(s.quest))
+        if s.mobs and #s.mobs > 0 then
+            table.insert(lines, ICON.kill .. " Kill |cffff7060" .. table.concat(s.mobs, ", ") .. "|r")
+        end
+        local left = Journey.ItemNames(s, true)
+        table.insert(lines, ICON.dot .. " Loot |cff7db8ff" .. (left ~= "" and left or Journey.ItemNames(s)) .. "|r"
+            .. ((s.mobs and #s.mobs > 0) and "" or Journey.CollectFrom(s)))
     elseif s.kind == "objectives" then
         -- an elite outside a dungeon (Emberstrife): say so where you look while playing
         table.insert(lines, ICON.dot .. ((s.group and not s.dungeon) and " |cffff9a3aGroup|r: " or "") .. Q(s.quest))
@@ -395,6 +425,44 @@ local function GroupLines(g, compact)
     return lines
 end
 
+-- Mobs that live all over the zone (raptors, zhevras in the Barrens) for a later step: you kill
+-- them while you walk to the current one, so the current step says what's still missing
+local ALONG_MAX = 3
+local function AlongLines(g)
+    local out, seen = {}, {}
+    local plan, cur = Journey.plan, Journey.Current()
+    local roamFor = QCB.ZoneGuide and QCB.ZoneGuide.RoamFor
+    if not (plan and cur and roamFor and g) then return out end
+    for _, s in ipairs(g.steps) do if s.kind == "objectives" and s.quest then seen[s.quest] = true end end
+    local zone = QCB.PlayerZone()
+    for i = cur, #plan.steps do
+        local s = plan.steps[i]
+        if s.kind == "objectives" and s.quest and not s.done and not s.skipped and not s.waiting and not s.dungeon
+            and not seen[s.quest] and s.zone == zone and QCB.IsOnQuest(s.quest) and roamFor(s.quest) then
+            seen[s.quest] = true
+            for _, o in ipairs(C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(s.quest) or {}) do
+                if o.text and o.text ~= "" and not o.finished and #out < ALONG_MAX then
+                    table.insert(out, ICON.kill .. GREY .. " While you walk: |r" .. o.text)
+                end
+            end
+        end
+    end
+    return out
+end
+Journey.AlongLines = AlongLines
+
+-- "Travel to Orgrimmar" has no place of its own: the arrow goes to the first step you do there
+local function TravelPlace(steps, i)
+    for k = i + 1, #steps do
+        local s = steps[k]
+        if not s.done and not s.waiting then
+            if s.kind == "travel" or s.kind == "fly" then return nil end
+            if s.place then return s.place end
+        end
+    end
+    return nil
+end
+
 -- The steps left, grouped: consecutive accepts / turn-ins at the same NPC are one step
 local function Groups()
     local plan = Journey.plan
@@ -410,13 +478,15 @@ local function Groups()
             if npcStep and last and last.npc and last.who == s.who and s.who ~= nil then
                 table.insert(last.steps, s)
             else
-                last = { steps = { s }, npc = npcStep, who = s.who, place = s.place, index = i }
+                last = { steps = { s }, npc = npcStep, who = s.who, index = i,
+                    place = s.place or (s.kind == "travel" and TravelPlace(plan.steps, i)) or nil }
                 table.insert(out, last)
             end
         end
     end
     return out
 end
+Journey.Groups = Groups
 
 ----------------------------------------------------------------------------------------------
 -- The frame
@@ -440,6 +510,8 @@ local function SmallButton(parent, texture, fallback, tip, onClick)
     b:SetSize(16, 16)
     if FileExists(texture) then
         b:SetNormalTexture(texture)
+        local art = b:GetNormalTexture()
+        if art then art.item = true end -- (you can click it: keeps its color in the dark look)
         b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     else
         local fs = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
@@ -513,11 +585,11 @@ local function Build()
     xpBg:SetPoint("TOPLEFT", 9, -23)
     xpBg:SetPoint("TOPRIGHT", -146, -23)
     xpBg:SetHeight(3)
-    xpBg:SetColorTexture(0.16, 0.13, 0.09, 1)
+    QCB.Fill(xpBg, 0.16, 0.13, 0.09, 1)
     local xpBar = f:CreateTexture(nil, "ARTWORK")
     xpBar:SetPoint("TOPLEFT", xpBg, "TOPLEFT")
     xpBar:SetHeight(3)
-    xpBar:SetColorTexture(0.55, 0.43, 0.84, 1)
+    QCB.Fill(xpBar, 0.55, 0.43, 0.84, 1)
     f.xpBg, f.xpBar = xpBg, xpBar
 
     local pause = SmallButton(f, "Interface\\TimeManager\\PauseButton", "II",
@@ -592,10 +664,49 @@ local function Build()
     hist.lines = {}
     f.hist = hist
 
+    -- Weapon tip (opt-in): a very good weapon from a quest, with Add and Not this one
+    local tip = CreateFrame("Button", nil, f)
+    tip:SetPoint("TOPLEFT", hist, "BOTTOMLEFT", 0, 0)
+    tip:SetPoint("TOPRIGHT", hist, "BOTTOMRIGHT", 0, 0)
+    tip:SetHeight(1)
+    tip.text = tip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    tip.text:SetPoint("TOPLEFT", 4, -2)
+    tip.text:SetPoint("RIGHT", -4, 0)
+    tip.text:SetJustifyH("LEFT")
+    tip.text:SetSpacing(2)
+    local function answer(label, add)
+        local b = CreateFrame("Button", nil, tip)
+        b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.text:SetPoint("LEFT")
+        b.text:SetText(GOLD .. label .. "|r")
+        b:SetSize(add and 30 or 80, 14)
+        b:SetScript("OnClick", function() QCB.Rewards.AnswerTip(add); Layout() end)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+            GameTooltip:AddLine(add and "Add its quests to your journey, where they fit your route." or "Don't show this weapon again.", 1, 1, 1, true)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        return b
+    end
+    tip.add, tip.no = answer("Add", true), answer("Not this one", false)
+    tip.add:SetPoint("BOTTOMLEFT", 4, 4)
+    tip.no:SetPoint("LEFT", tip.add, "RIGHT", 14, 0)
+    tip:SetScript("OnEnter", function(self)
+        if not self.itemId then return end
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetItemByID(self.itemId)
+        GameTooltip:Show()
+    end)
+    tip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    tip:Hide()
+    Draggable(tip)
+    f.tip = tip
+
     -- Current step: a box with all its lines, distance and arrow
     local card = CreateFrame("Button", nil, f, BackdropTemplateMixin and "BackdropTemplate" or nil)
-    card:SetPoint("TOPLEFT", hist, "BOTTOMLEFT", 0, 0)
-    card:SetPoint("TOPRIGHT", hist, "BOTTOMRIGHT", 0, 0)
+    card:SetPoint("TOPLEFT", tip, "BOTTOMLEFT", 0, 0)
+    card:SetPoint("TOPRIGHT", tip, "BOTTOMRIGHT", 0, 0)
     card:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     if card.SetBackdrop then
         card:SetBackdrop({ bgFile = "Interface\\Buttons\\WHITE8x8", edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
@@ -628,7 +739,7 @@ local function Build()
             local s = g.steps[1]
             if s.quest then Journey.ShowStepMenu(self, s.quest, s) end
         else
-            OpenMapAt(g.place)
+            OpenMapAt(TargetPlace(g))
         end
     end)
     card:SetScript("OnEnter", function(self)
@@ -727,7 +838,7 @@ local function Row(i)
     r.line:SetPoint("BOTTOMLEFT", 4, 0)
     r.line:SetPoint("BOTTOMRIGHT", -4, 0)
     r.line:SetHeight(1)
-    r.line:SetColorTexture(0.55, 0.42, 0.18, 0.35)
+    QCB.Fill(r.line, 0.55, 0.42, 0.18, 0.35)
     r:SetScript("OnClick", function(self, button)
         local g = self.group
         if not g then return end
@@ -840,6 +951,20 @@ Layout = function()
     for i = shown + 1, #H.lines do H.lines[i]:Hide() end
     H:SetHeight(math.max(1, hh + shown * 14))
 
+    local w = QCB.Rewards and QCB.Rewards.CurrentTip and QCB.Rewards.CurrentTip()
+    t.tip.itemId = w and w.itemId
+    t.tip:SetShown(w ~= nil)
+    if w then
+        local name, _, quality = QCB.Rewards.ItemDisplay(w.itemId)
+        local color = quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[quality]
+        t.tip.text:SetWidth(math.max(100, t:GetWidth() - 22))
+        t.tip.text:SetText(("%sWorth getting:|r %s%s|r %s(%.0f dps, yours %.0f)|r\n%s%s|r"):format(GOLD, color and color.hex or "|cffffffff",
+            name, GREY, w.dps, w.mine, GREY, QCB.Rewards.TipText(w)))
+        t.tip:SetHeight(t.tip.text:GetStringHeight() + 26)
+    else
+        t.tip:SetHeight(1)
+    end
+
     local groups = Groups()
     local plan = Journey.plan
     local first = groups[1]
@@ -850,6 +975,7 @@ Layout = function()
     if first then
         t.card.step:SetText("Now")
         local lines = GroupLines(first, false)
+        for _, l in ipairs(AlongLines(first)) do table.insert(lines, l) end
         local plan = Journey.plan
         if plan and plan.trainHint then
             local what = plan.trainSpells and #plan.trainSpells > 0
@@ -858,7 +984,7 @@ Layout = function()
         end
         t.card.text:SetText(table.concat(lines, "\n"))
         t.card:SetHeight(math.max(44, 28 + t.card.text:GetStringHeight()))
-        PinPlace(first.place)
+        PinPlace(TargetPlace(first))
     else
         t.card.step:SetText("")
         t.card.text:SetText(GREY .. (plan and plan.error and ("Couldn't plan: " .. plan.error)
@@ -968,6 +1094,7 @@ local function BuildArrow()
     a.tex:SetPoint("TOP")
     a.tex:SetTexture(MEDIA .. "arrow")
     a.done = a:CreateTexture(nil, "ARTWORK")
+    a.done.item = true
     a.done:SetSize(PLATE * 0.75, PLATE * 0.75)
     a.done:SetPoint("CENTER", a.tex, "CENTER")
     a.done:SetTexture("Interface\\RaidFrame\\ReadyCheck-Ready")
@@ -1088,18 +1215,26 @@ local function TargetList()
         if i > 1 then break end
         local now = i == 1
         if now and g.npc and g.who and not g.steps[1].object then
-            local accepts = false
-            for _, s in ipairs(g.steps) do if s.kind == "accept" then accepts = true end end
-            add(g.who, "friend", accepts and "Interface\\GossipFrame\\AvailableQuestIcon" or "Interface\\GossipFrame\\ActiveQuestIcon", true)
+            -- a quest to hand in: "?", also when you pick up the next one there (like over the
+            -- NPC's head); "!" once only pickups are left
+            local handIn = false
+            for _, s in ipairs(g.steps) do if s.kind == "turnin" then handIn = true end end
+            add(g.who, "friend", handIn and "Interface\\GossipFrame\\ActiveQuestIcon" or "Interface\\GossipFrame\\AvailableQuestIcon", true)
         end
         for _, s in ipairs(g.steps) do
             if now and s.kind == "train" and s.who then add(s.who, "friend", "Interface\\GossipFrame\\TrainerGossipIcon", true) end
             if now and s.kind == "fly" and s.who and s.who ~= "the flight master" then
                 add(s.who, "friend", "Interface\\GossipFrame\\TaxiGossipIcon", true)
             end
-            if s.kind == "objectives" then
+            if s.kind == "collect" then
+                for _, m in ipairs(s.mobs or {}) do add(m, "enemy", nil, now) end
+            elseif s.kind == "objectives" then
+                local talk = s.quest and QCB.ZoneGuide.TalkTo(s.quest) or {}
+                for n, item in pairs(talk) do
+                    if not Journey.IsObjectiveDone(s.quest, item) then add(n, "friend", "Interface\\GossipFrame\\GossipGossipIcon", now) end
+                end
                 for _, m in ipairs(s.mobs or {}) do
-                    if not (Journey.IsObjectiveDone and Journey.IsObjectiveDone(s.quest, m)) then add(m, "enemy", nil, now) end
+                    if not talk[m] and not Journey.IsObjectiveDone(s.quest, m) then add(m, "enemy", nil, now) end
                 end
                 for _, u in ipairs(s.useItems or {}) do addItem(u.id, now) end
             elseif s.kind == "turnin" then
@@ -1111,6 +1246,8 @@ local function TargetList()
     end
     return list, items
 end
+
+Journey.TargetList = TargetList
 
 local EDGE = { 0.8, 0.63, 0.27 }
 local EDGE_HOVER = { 1, 0.86, 0.35 }
@@ -1158,7 +1295,7 @@ local function BuildTargets()
         local hl = b:CreateTexture(nil, "HIGHLIGHT")
         hl:SetPoint("TOPLEFT", 1, -1)
         hl:SetPoint("BOTTOMRIGHT", -1, 1)
-        hl:SetColorTexture(1, 0.85, 0.4, 0.2)
+        QCB.Fill(hl, 1, 0.85, 0.4, 0.2)
         b.label = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
         b.label:SetWordWrap(false)
         if isItem then
@@ -1222,7 +1359,7 @@ local function UpdateTargets()
     local list, items = TargetList()
     local parts = { vertical and "v" or "h", names and "n" or "-" }
     for _, it in ipairs(items) do table.insert(parts, "i" .. it.id .. "x" .. ItemCount(it.id) .. (it.now and "!" or "")) end
-    for _, e in ipairs(list) do table.insert(parts, e.kind .. e.name .. (e.now and "!" or "")) end
+    for _, e in ipairs(list) do table.insert(parts, e.kind .. e.name .. (e.icon or "") .. (e.now and "!" or "")) end
     local key = table.concat(parts, "|")
     for _, b in ipairs(targets.items) do ItemCooldown(b) end
     if key == lastTargetsKey and targets:IsShown() == (#list + #items > 0) then return end
@@ -1265,6 +1402,7 @@ local function UpdateTargets()
             b:SetAttribute("type", "item")
             b:SetAttribute("item", "item:" .. id)
             local icon = (C_Item and C_Item.GetItemIconByID and C_Item.GetItemIconByID(id)) or (GetItemIcon and GetItemIcon(id))
+            b.icon.item = true
             b.icon:SetTexture(icon or 134400)
             b.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
             local n = ItemCount(id)
@@ -1285,6 +1423,7 @@ local function UpdateTargets()
             if e.kind == "enemy" then
                 enemy = enemy + 1
                 mark = ENEMY_MARKS[enemy] or 8
+                b.icon.item = true -- the mark over the mob has this color
                 b.icon:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. mark)
                 b.icon:SetTexCoord(0, 1, 0, 1)
                 b.mark:Hide()
@@ -1292,6 +1431,7 @@ local function UpdateTargets()
                 mark = FRIEND_MARK
                 b.icon:SetTexture(e.icon or "Interface\\GossipFrame\\GossipGossipIcon")
                 b.icon:SetTexCoord(0, 1, 0, 1)
+                b.mark.item = true
                 b.mark:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. mark)
                 b.mark:Show()
             end
@@ -1381,6 +1521,7 @@ function Journey.TrackerText(maxGroups)
     for i, g in ipairs(Groups()) do
         if i > (maxGroups or 6) then break end
         local lines = GroupLines(g, i > 1)
+        if i == 1 then for _, l in ipairs(AlongLines(g)) do table.insert(lines, l) end end
         for k, l in ipairs(lines) do
             l = l:gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
             table.insert(out, (k == 1 and (i == 1 and "Now " or ("%02d  "):format(i)) or "     ") .. l)

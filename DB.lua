@@ -116,8 +116,45 @@ DB.Npc = Entity(lib and lib.Npc, {
 
 DB.Object = Entity(lib and lib.Object, { "name", "zoneID", "spawns" }, { zoneID = zeroNil })
 
+-- An item someone gives you through a small quest of its own (the three Updates for The Warsong
+-- Reports: talk to the scout, the runner and the outrider). QuestieDB mostly lists that NPC as the
+-- item's source; where it doesn't, it's whoever takes that small quest back.
+local givenBy = {}
+local function GivenBy(itemId, side)
+    local I = lib and lib.Item
+    if not (I and I.questRewards) then return nil end
+    if givenBy[itemId] == nil then
+        local out = { {}, {} }
+        local known = false
+        for _, f in ipairs({ "npcDrops", "objectDrops", "itemDrops" }) do
+            local v = I[f] and I[f](itemId)
+            if type(v) == "table" and next(v) ~= nil then known = true end
+        end
+        local rewards = not known and I.questRewards(itemId)
+        for _, child in ipairs(type(rewards) == "table" and rewards or {}) do
+            local parent = DB.Quest.parentQuest(child)
+            local obj = parent and DB.Quest.objectives(parent)
+            for _, it in ipairs(type(obj) == "table" and obj[3] or {}) do
+                if it[1] == itemId then
+                    local fin = DB.Quest.finishedBy(child) or {}
+                    for k = 1, 2 do
+                        for _, id in ipairs(fin[k] or {}) do table.insert(out[k], id) end
+                    end
+                    break
+                end
+            end
+        end
+        givenBy[itemId] = out
+    end
+    local list = givenBy[itemId][side]
+    return #list > 0 and list or nil
+end
+
 DB.Item = Entity(lib and lib.Item, { "name", "npcDrops", "objectDrops", "itemDrops", "startQuest",
-    "questRewards", "class", "subClass", "itemLevel", "requiredLevel" })
+    "questRewards", "class", "subClass", "itemLevel", "requiredLevel" }, {
+    npcDrops = function(v, id) return emptyNil(v) and v or GivenBy(id, 1) or v end,
+    objectDrops = function(v, id) return emptyNil(v) and v or GivenBy(id, 2) or v end,
+})
 
 -- Quest XP measured from players (QuestieDB's QuestXP support data): { questLevel, xp } or nil
 local questXP
@@ -363,9 +400,11 @@ function DB.MarkNotOffered(questId, npcName)
     QuestweaverDB.notOffered[questId] = { level = UnitLevel("player"), npc = npcName, time = time() }
 end
 
+-- true when it had been marked
 function DB.ClearNotOffered(questId)
     local t = NotOffered()
-    if t then t[questId] = nil end
+    if t and t[questId] then t[questId] = nil; return true end
+    return false
 end
 
 ----------------------------------------------------------------------------------------------

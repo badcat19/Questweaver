@@ -10,6 +10,7 @@ local Diagram = {}
 QCB.Diagram = Diagram
 
 local NODE_W, NODE_H = 170, 40
+local REWARD_H, REWARD_PAD = 18, 4 -- a line of the reward box under the last quest of a chain
 local H_GAP, V_GAP = 14, 26
 local PAD = 8
 local MIN_SCALE = 0.6
@@ -26,6 +27,14 @@ local LOOK = {
 }
 Diagram.LOOK = LOOK
 
+-- The dark look: near-black boxes, the status on the edge and the icon
+local MONO = {}
+for status, look in pairs(LOOK) do
+    local e = look.border
+    local bg = (status == ST.READY or status == ST.ACTIVE) and 0.15 or status == ST.AVAILABLE and 0.12 or 0.08
+    MONO[status] = { bg = { bg, bg, bg, 0.95 }, border = { e[1] * 0.8, e[2] * 0.8, e[3] * 0.8 } }
+end
+
 local BACKDROP = {
     bgFile = "Interface\\Buttons\\WHITE8X8",
     edgeFile = "Interface\\Buttons\\WHITE8X8",
@@ -37,8 +46,9 @@ local BACKDROP = {
 -- Layout (pure data, no frames)
 ----------------------------------------------------------------------------------------------
 
--- Returns positions[id] = {x, y}, width, height, edges = {{from, to, kind}}
-function Diagram.Layout(chain)
+-- Returns positions[id] = {x, y}, width, height, edges = {{from, to, kind}}, ends = { [id] = true }
+-- rewardsOf(id) = how many reward lines go under a quest nothing follows (nil: none)
+function Diagram.Layout(chain, rewardsOf)
     local quests = QCB.quests
     local inChain = {}
     for _, id in ipairs(chain.quests) do inChain[id] = true end
@@ -61,6 +71,15 @@ function Diagram.Layout(chain)
                 table.insert(edges, { from = pre, to = id, kind = kind })
             end
         end
+    end
+
+    -- the last quests of the chain, and the room their rewards take
+    local ends, extra = {}, {}
+    for _, id in ipairs(chain.quests) do ends[id] = true end
+    for _, e in ipairs(edges) do ends[e.from] = nil end
+    for id in pairs(ends) do
+        local n = rewardsOf and rewardsOf(id) or 0
+        if n > 0 then extra[id] = n * REWARD_H + REWARD_PAD * 2 end
     end
 
     -- Order each row by the average position of its parents (fewer crossing lines)
@@ -88,18 +107,21 @@ function Diagram.Layout(chain)
     local widest = 1
     for d = 0, maxDepth do widest = math.max(widest, #(rows[d] or {})) end
     local width = widest * NODE_W + (widest - 1) * H_GAP + PAD * 2
-    local height = (maxDepth + 1) * NODE_H + maxDepth * V_GAP + PAD * 2
 
     local positions = {}
+    local y = PAD
     for d = 0, maxDepth do
         local row = rows[d] or {}
         local rowW = #row * NODE_W + (#row - 1) * H_GAP
         local x0 = (width - rowW) / 2
+        local rowH = NODE_H
         for i, id in ipairs(row) do
-            positions[id] = { x = x0 + (i - 1) * (NODE_W + H_GAP), y = PAD + d * (NODE_H + V_GAP) }
+            positions[id] = { x = x0 + (i - 1) * (NODE_W + H_GAP), y = y }
+            rowH = math.max(rowH, NODE_H + (extra[id] or 0))
         end
+        y = y + rowH + V_GAP
     end
-    return positions, width, height, edges
+    return positions, width, y - V_GAP + PAD, edges, ends
 end
 
 ----------------------------------------------------------------------------------------------
@@ -115,6 +137,7 @@ local function CreateNode(canvas)
     n:RegisterForClicks("LeftButtonUp", "RightButtonUp")
 
     n.icon = n:CreateTexture(nil, "ARTWORK")
+    n.icon.item = true -- (keeps its color in the dark look)
     n.icon:SetSize(16, 16)
     n.icon:SetPoint("LEFT", 6, 0)
 
@@ -130,15 +153,23 @@ local function CreateNode(canvas)
     n.sub:SetJustifyH("LEFT")
     n.sub:SetWordWrap(false)
 
+    -- a quest on the way that also gives something: the reward's icon
+    n.gift = n:CreateTexture(nil, "ARTWORK")
+    n.gift.item = true
+    n.gift:SetSize(16, 16)
+    n.gift:SetPoint("TOPRIGHT", -4, -4)
+    n.gift:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    n.gift:Hide()
+
     local hl = n:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
-    hl:SetColorTexture(1, 1, 1, 0.08)
+    QCB.Fill(hl, 1, 1, 1, 0.08)
 
     -- Pulsing outline for "next step"
     n.glow = n:CreateTexture(nil, "OVERLAY")
     n.glow:SetPoint("TOPLEFT", -3, 3)
     n.glow:SetPoint("BOTTOMRIGHT", 3, -3)
-    n.glow:SetColorTexture(1, 0.85, 0.2, 0.25)
+    QCB.Fill(n.glow, 1, 0.85, 0.2, 0.25)
     n.glow:Hide()
     local ag = n.glow:CreateAnimationGroup()
     ag:SetLooping("BOUNCE")
@@ -162,6 +193,70 @@ local function CreateNode(canvas)
     return n
 end
 
+-- The rewards of a chain's last quest, right under it: icon and name, one line each
+local function CreateRewardBox(canvas)
+    local box = CreateFrame("Frame", nil, canvas, "BackdropTemplate")
+    box:SetWidth(NODE_W)
+    box:SetBackdrop(BACKDROP)
+    box.rows = {}
+    return box
+end
+
+local function RewardRow(box, i)
+    local r = box.rows[i]
+    if r then return r end
+    r = CreateFrame("Button", nil, box)
+    r:SetSize(NODE_W - 4, REWARD_H)
+    r:SetPoint("TOPLEFT", 2, -(REWARD_PAD + (i - 1) * REWARD_H))
+    r:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    r.icon = r:CreateTexture(nil, "ARTWORK")
+    r.icon.item = true
+    r.icon:SetSize(15, 15)
+    r.icon:SetPoint("LEFT", 5, 0)
+    r.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    r.name = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    r.name:SetPoint("LEFT", 25, 0)
+    r.name:SetPoint("RIGHT", -3, 0)
+    r.name:SetJustifyH("LEFT")
+    r.name:SetWordWrap(false)
+    local hl = r:CreateTexture(nil, "HIGHLIGHT")
+    hl:SetAllPoints()
+    QCB.Fill(hl, 1, 1, 1, 0.1)
+    r:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetItemByID(self.itemId)
+        GameTooltip:AddLine(" ")
+        GameTooltip:AddLine("Reward from: " .. QCB.QuestName(self.questId), 1, 0.82, 0)
+        if not self.usable then GameTooltip:AddLine("Your class can't use this", 0.6, 0.6, 0.6) end
+        if QCB.Journey and QCB.UseJourney() then
+            GameTooltip:AddLine("Click: add to your journey", 0.5, 0.5, 0.5)
+        end
+        GameTooltip:Show()
+    end)
+    r:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    r:SetScript("OnClick", function(self)
+        if QCB.Journey and QCB.UseJourney() and QCB.ShowQuestMenu then QCB.ShowQuestMenu(self.questId, self) end
+    end)
+    box.rows[i] = r
+    return r
+end
+
+local function FillRewardBox(box, id, list, edge)
+    box:SetHeight(#list * REWARD_H + REWARD_PAD * 2)
+    box:SetBackdropColor(0.04, 0.04, 0.04, 0.92)
+    box:SetBackdropBorderColor(edge[1], edge[2], edge[3], 0.55)
+    for _, r in ipairs(box.rows) do r:Hide() end
+    for i, it in ipairs(list) do
+        local r = RewardRow(box, i)
+        r.itemId, r.questId, r.usable = it.itemId, id, it.usable
+        r.icon:SetTexture(it.icon)
+        local c = it.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[it.quality]
+        r.name:SetText((c and c.hex or "") .. it.name .. (c and "|r" or ""))
+        r:SetAlpha(it.usable and 1 or 0.45)
+        r:Show()
+    end
+end
+
 local function AcquireCanvas(parent)
     for _, c in ipairs(canvasPool) do
         if not c.inUse then
@@ -172,7 +267,7 @@ local function AcquireCanvas(parent)
         end
     end
     local c = CreateFrame("Frame", nil, parent)
-    c.nodes, c.lines = {}, {}
+    c.nodes, c.lines, c.boxes = {}, {}, {}
     c.inUse = true
     table.insert(canvasPool, c)
     return c
@@ -190,9 +285,10 @@ local function StyleNode(n, id, chain, nextId, zoneId)
     local q = QCB.quests[id]
     local status = QCB.Status(id)
     local look = LOOK[status] or LOOK[ST.LOCKED]
-    n.questId = id
-    n:SetBackdropColor(unpack(look.bg))
-    n:SetBackdropBorderColor(look.border[1], look.border[2], look.border[3], 1)
+    local paint = QCB.Mono() and (MONO[status] or MONO[ST.LOCKED]) or look
+    n.questId, n.edge = id, paint.border
+    n:SetBackdropColor(unpack(paint.bg))
+    n:SetBackdropBorderColor(paint.border[1], paint.border[2], paint.border[3], 1)
     n.icon:SetTexture(look.icon)
     n.icon:SetDesaturated(look.desat and true or false)
     if look.tint then n.icon:SetVertexColor(unpack(look.tint)) else n.icon:SetVertexColor(1, 1, 1) end
@@ -231,7 +327,12 @@ local EDGE_CRUMB = { 0.50, 0.50, 1.00, 0.8 }
 -- its scale. The caller anchors it; anchor offsets on a scaled frame are in its own units (divide by scale).
 function Diagram.Draw(parent, chain, availableWidth, nextId, zoneId)
     local canvas = AcquireCanvas(parent)
-    local positions, width, height, edges = Diagram.Layout(chain)
+    local rewards = {}
+    local function RewardsOf(id)
+        if not rewards[id] then rewards[id] = QCB.Rewards and QCB.Rewards.For and QCB.Rewards.For(id) or {} end
+        return #rewards[id]
+    end
+    local positions, width, height, edges, ends = Diagram.Layout(chain, RewardsOf)
 
     local scale = 1
     if width > availableWidth then scale = math.max(MIN_SCALE, availableWidth / width) end
@@ -243,6 +344,8 @@ function Diagram.Draw(parent, chain, availableWidth, nextId, zoneId)
 
     for _, n in ipairs(canvas.nodes) do n:Hide() end
     for _, l in ipairs(canvas.lines) do l:Hide() end
+    for _, b in ipairs(canvas.boxes) do b:Hide() end
+    local nBox = 0
 
     local nodeFor, i = {}, 0
     for _, id in ipairs(chain.quests) do
@@ -258,6 +361,20 @@ function Diagram.Draw(parent, chain, availableWidth, nextId, zoneId)
         StyleNode(n, id, chain, nextId, zoneId)
         n:Show()
         nodeFor[id] = n
+        local gift = RewardsOf(id) > 0 and rewards[id] or nil
+        n.gift:SetShown(gift ~= nil and not ends[id])
+        n.name:SetPoint("RIGHT", (gift and not ends[id]) and -23 or -5, 0)
+        if gift and not ends[id] then
+            n.gift:SetTexture(gift[1].icon)
+        elseif gift then
+            nBox = nBox + 1
+            local box = canvas.boxes[nBox]
+            if not box then box = CreateRewardBox(canvas); canvas.boxes[nBox] = box end
+            box:ClearAllPoints()
+            box:SetPoint("TOPLEFT", canvas, "TOPLEFT", offsetX + p.x, -(p.y + NODE_H - 1))
+            FillRewardBox(box, id, gift, n.edge)
+            box:Show()
+        end
     end
 
     for k, e in ipairs(edges) do
@@ -274,7 +391,7 @@ function Diagram.Draw(parent, chain, availableWidth, nextId, zoneId)
             local s = QCB.Status(e.from)
             color = (s == ST.DONE or s == ST.SKIPPED) and EDGE_DONE or EDGE_OPEN
         end
-        line:SetColorTexture(unpack(color))
+        QCB.Fill(line, unpack(color))
         line:SetStartPoint("BOTTOM", nodeFor[e.from], 0, 0)
         line:SetEndPoint("TOP", nodeFor[e.to], 0, 0)
         line:Show()

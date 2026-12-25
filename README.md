@@ -17,19 +17,20 @@ Press **Start my journey** (or type `/qw journey`). Questweaver picks the best p
 - **Your race and class.** Class quests come from your own home town, when you can do them.
 - **You decide.** Right-click a step to skip it, do it next, do it later or leave it out. Add any quest or whole chain to your journey; "Start over" on the Journey page clears it.
 - **Better gear on the way.** A step whose quest gives an upgrade for you, or a bigger bag, tells you which reward to pick.
+- **Weapon tips** (off unless you turn them on): a line when a quest gives a weapon much better than yours that you'd keep for levels.
 - Automation (accept, hand in, take the flight) is off unless you turn it on.
 
 ### Quest chains for every zone
 
-Each zone's chains are drawn as a diagram: what unlocks what, what you've done and what you can pick up now. Click a quest to put a map pin on its quest giver. Search any quest by name or ID.
+Each zone's chains are drawn as a diagram: what unlocks what, what you've done and what you can pick up now. Click a quest to put a map pin on its quest giver. The last quests of a chain show what they reward. Search any quest by name or ID.
 
 ### Quest rewards
 
-**Gear for me** lists quest rewards that are better than what you wear. Pick slots and stats with the icon buttons (several at once), or browse all rewards, bags (biggest first) and the rest. Tick **Want** on the rewards you're after and **Make my journey** plans them all in one route, dungeon quests included.
+**Gear for me** lists quest rewards that are better than what you wear. Pick slots and stats with the icon buttons (several at once), or browse all rewards, bags (biggest first) and the rest; "Dungeons only" shows just the dungeon quests. Weapons are compared by their damage too. Tick **Want** on the rewards you're after and **Make my journey** plans them all in one route, dungeon quests included.
 
 ### Quest chains into your journey
 
-Click **Add to journey** on an open chain, or right-click a chain or a quest, to add one quest, the whole chain, or the quest that gives a reward you want. Several chains share one route: what's close together is done together.
+Click **Add to journey** on an open chain, or right-click a chain or a quest, to add one quest, the whole chain, or the quest that gives a reward you want. A whole chain stays on top of your journey until it's done; "Do it later" on one of its quests lets it go.
 
 ### Level 60
 
@@ -37,7 +38,7 @@ The **Endgame** page shows dungeon keys, attunements and Tier 0 / 0.5, what you'
 
 ### Looks
 
-With EllesmereUI installed, Questweaver uses its look (Options > AddOns > Questweaver > Look; pick Forever for the game's own look).
+With EllesmereUI installed, Questweaver uses its look. In Options > AddOns > Questweaver > Look you can also pick EllesmereUI Dark (near-black windows, thin gray lines) or Forever, the game's own look.
 
 ### With RestedXP *(optional)*
 

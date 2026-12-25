@@ -348,7 +348,7 @@ local function GetRow(i)
     r:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
     r.bg = r:CreateTexture(nil, "BACKGROUND")
     r.bg:SetAllPoints()
-    r.bg:SetColorTexture(0.6, 0.1, 0.1, 0.18)
+    QCB.Fill(r.bg, 0.6, 0.1, 0.1, 0.18)
     r.icon = r:CreateTexture(nil, "ARTWORK")
     r.icon:SetSize(18, 18)
     r.icon:SetPoint("LEFT", 4, 0)
@@ -454,7 +454,7 @@ local function RefreshPanel()
         r.name:SetText(("%s  |cff808080(%s)|r"):format(QCB.QuestName(rec.id), stepsText))
         local mapQuest
         if it.kind == "skip" then
-            r.bg:SetColorTexture(0.6, 0.1, 0.1, 0.18)
+            QCB.Fill(r.bg, 0.6, 0.1, 0.1, 0.18)
             r.icon:SetTexture(look[ST.LOCKED].icon)
             if rec.alt then
                 r.sub:SetText("|cff40ff40You did the alternative quest - skip it.|r")
@@ -479,7 +479,7 @@ local function RefreshPanel()
                 end
             end
         else
-            r.bg:SetColorTexture(0.6, 0.35, 0.05, 0.18)
+            QCB.Fill(r.bg, 0.6, 0.35, 0.05, 0.18)
             r.icon:SetTexture(look[ST.AVAILABLE].icon)
             mapQuest = rec.id
             if rec.collectItem then

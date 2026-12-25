@@ -564,6 +564,32 @@ function Rewards.GearOf(qids)
     return out
 end
 
+-- Every reward QuestieDB (or your own quest log) knows for a quest, the ones you can use first:
+-- { itemId, name, icon, quality, usable, gear }
+local askedFor = {}
+function Rewards.For(qid)
+    local out = {}
+    if not Rewards.Build() then return out end
+    for _, e in ipairs(byQuest[qid] or {}) do
+        local f = Facts(e.itemId)
+        -- (asked once each: the answer redraws the page)
+        local name, quality
+        if f.inGame and not (askedFor[e.itemId] and askedFor[e.itemId] > 3) then
+            local _
+            name, _, quality = ItemFull(e.itemId)
+            if not name then askedFor[e.itemId] = (askedFor[e.itemId] or 0) + 1; Rewards.waiting = true end
+        end
+        table.insert(out, { itemId = e.itemId, name = name or f.dbName or ("item " .. e.itemId), icon = f.icon or 134400,
+                            quality = quality, usable = Usable(f), gear = Kind(f) ~= "other" })
+    end
+    table.sort(out, function(a, b)
+        if a.usable ~= b.usable then return a.usable end
+        if a.gear ~= b.gear then return a.gear end
+        return a.itemId < b.itemId
+    end)
+    return out
+end
+
 -- A short line for a reward: "Ring: +8 item level" / "14 Slot Bag: +4 slots"
 function Rewards.GainText(b)
     if not b then return nil end
@@ -573,7 +599,7 @@ end
 
 -- filter = { kind = "upgrades"|"all"|"bag"|"weapon"|"armor"|"jewelry"|"other", sub = subclass or nil, usable = bool,
 --   hideDone = bool, canGet = bool (hide what this character can't get), level = "any"|"now"|"soon",
---   sort = "best"|"level" }
+--   sort = "best"|"level", dungeon = bool (only rewards of dungeon quests) }
 --   slots = { [slotKey] = true } (any of them), stats = { [statKey] = true } (has at least one;
 --   more of them first)
 -- "now": items you can equip at your level; "soon": items for your next 5 levels.
@@ -587,6 +613,8 @@ function Rewards.List(filter)
     local slots = filter.slots and next(filter.slots) and filter.slots
     local stats = filter.stats and next(filter.stats) and filter.stats
     local loading = 0
+    -- the weapon the journey says is worth getting comes first
+    local tip = upgrades and Rewards.CurrentTip and Rewards.CurrentTip()
     for _, e in ipairs(entries) do
         local f = Facts(e.itemId)
         local kind = Kind(f)
@@ -597,6 +625,7 @@ function Rewards.List(filter)
             or (upgrades and (kind == "bag" or kind == "weapon" or kind == "armor" or kind == "jewelry"))
         if slots and not (f.equipLoc and slots[SLOT_OF[f.equipLoc] or ""]) then okKind = false end
         if stats and not (kind == "weapon" or kind == "armor" or kind == "jewelry") then okKind = false end
+        if okKind and okUse and filter.dungeon and not QCB.DungeonOf(e.questId) then okKind = false end
         if okKind and okUse and not ((filter.hideDone or upgrades) and done) then
             local can, why = true, nil
             if not done then can, why = Rewards.CanGet(e.itemId, e.questId) end
@@ -606,11 +635,18 @@ function Rewards.List(filter)
             local okLevel = filter.level == "any" or not filter.level
                 or (filter.level == "now" and need <= myLevel)
                 or (filter.level == "soon" and need > myLevel and need <= myLevel + 5)
-            local gain, slotName, have
+            local gain, slotName, have, dps, myDps
             if upgrades then
                 -- gear for you: better than what you wear, wearable within a few levels
                 gain, slotName, have = Rewards.Upgrade(f, kind, e.itemId, ilvl)
-                okLevel = gain ~= nil and need <= myLevel + 3 and (q == nil or (q.req or 0) <= myLevel + 3)
+                okLevel = need <= myLevel + 3 and (q == nil or (q.req or 0) <= myLevel + 3)
+                -- a weapon: its damage counts too, a slow two-hander hits harder than its item level says
+                if okLevel and can and kind == "weapon" then
+                    local more, mine, wait = Rewards.DamageGain(e.itemId, f)
+                    if wait then loading = loading + 1 end
+                    if more then dps, myDps = more, mine end
+                end
+                okLevel = okLevel and (gain ~= nil or dps ~= nil)
             end
             if (filter.canGet or upgrades) and not can then
                 cantGet = cantGet + 1
@@ -640,7 +676,10 @@ function Rewards.List(filter)
                         status = status, done = done, level = q and q.level or 0,
                         zone = q and q.zone, chainText = ChainText(e.questId),
                         canGet = can, why = why, firstStep = first, firstId = firstId,
-                        gain = gain, slotName = slotName, have = have,
+                        gain = gain, slotName = slotName, have = have, dps = dps, myDps = myDps,
+                        -- (0.8 damage per second is about one item level)
+                        step = math.max(gain or 0, dps and dps / 0.8 or 0),
+                        tip = tip and tip.itemId == e.itemId and tip.questId == e.questId or false,
                         stats = st, statHits = statHits, statSum = statSum,
                     })
                 end
@@ -658,9 +697,10 @@ function Rewards.List(filter)
         end
         if upgrades then
             -- what you can do now first, then the biggest step up
+            if a.tip ~= b.tip then return a.tip end
             local an, bn = a.reqLevel <= myLevel, b.reqLevel <= myLevel
             if an ~= bn then return an end
-            if (a.gain or 0) ~= (b.gain or 0) then return (a.gain or 0) > (b.gain or 0) end
+            if a.step ~= b.step then return a.step > b.step end
         end
         if (a.slots or 0) ~= (b.slots or 0) then return (a.slots or 0) > (b.slots or 0) end
         if byLevel then
@@ -796,3 +836,272 @@ ev:SetScript("OnEvent", function(_, event)
         LearnFromQuestFrame()
     end
 end)
+
+----------------------------------------------------------------------------------------------
+-- Weapon tips (opt-in): a weapon from a quest that hits much harder than yours and that you'd
+-- keep for levels. Judged on the game's own damage per second, so few qualify; one at a time.
+----------------------------------------------------------------------------------------------
+
+-- The weapons a class levels with, and the slot they go in. Druids fight in forms, where a
+-- weapon's damage doesn't count: no tips for them.
+local TIP = {
+    WARRIOR = { slot = 16, w = { [1] = 1, [5] = 1, [6] = 1, [8] = 1 } },
+    PALADIN = { slot = 16, w = { [1] = 1, [5] = 1, [6] = 1, [8] = 1 } },
+    SHAMAN = { slot = 16, w = { [1] = 1, [5] = 1, [10] = 1 } },
+    ROGUE = { slot = 16, w = { [4] = 1, [7] = 1, [13] = 1, [15] = 1 } },
+    HUNTER = { slot = 18, w = { [2] = 1, [3] = 1, [18] = 1 } },
+    MAGE = { slot = 18, w = { [19] = 1 } }, PRIEST = { slot = 18, w = { [19] = 1 } }, WARLOCK = { slot = 18, w = { [19] = 1 } },
+}
+local TIP_GAIN = 1.2    -- at least this much more damage per second than your weapon
+local TIP_LASTS = 5     -- levels until another quest gives one clearly better
+local TIP_BETTER = 1.12 -- "clearly better"
+local TIP_QUESTS = 6    -- quests left to do for it, at most
+local CLASS_GAIN, CLASS_QUESTS = 1.1, 10 -- your class's own weapon quest (Whirlwind Axe, Verigan's Fist): longer is fine
+local TIP_MIN = 10      -- from this level
+local TIP_EVERY = 2     -- levels between two tips
+local SLOW_2H = 2.6     -- a two-hander faster than this hits too softly
+Rewards.TIP_CLASSES = TIP
+
+-- Damage per second, speed, and whether you can use the type, from the item's tooltip.
+-- nil while the game hasn't loaded it.
+local powerCache = {}
+function Rewards.WeaponPower(itemId)
+    local p = powerCache[itemId]
+    if p then return p end
+    local gi = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+    if not (gi and gi(itemId)) then
+        if C_Item and C_Item.RequestLoadItemDataByID then pcall(C_Item.RequestLoadItemDataByID, itemId) end
+        return nil
+    end
+    if not (C_TooltipInfo and C_TooltipInfo.GetItemByID) then return nil end
+    local ok, data = pcall(C_TooltipInfo.GetItemByID, itemId)
+    p = {}
+    for _, line in ipairs(ok and data and data.lines or {}) do
+        local l, r = line.leftText, line.rightText
+        local dps = l and l:match("^%((%d+[%.,]?%d*) damage per second%)")
+        if dps then p.dps = tonumber((dps:gsub(",", "."))) end
+        if r and r ~= "" then
+            local speed = r:match("(%d+[%.,]%d+)$")
+            local c = line.rightColor
+            if speed then
+                p.speed = tonumber((speed:gsub(",", ".")))
+            elseif c and c.r and c.r > 0.9 and c.g < 0.3 and c.b < 0.3 then
+                p.cant = true -- "Staff" in red: you haven't learned it
+            end
+        end
+    end
+    if not p.dps then return nil end
+    -- (you can learn a weapon type later: don't remember that one)
+    if not p.cant then powerCache[itemId] = p end
+    return p
+end
+
+-- Your weapon's damage per second (0 with none), nil while it isn't loaded
+local function MyPower(slot)
+    local link = GetInventoryItemLink and GetInventoryItemLink("player", slot)
+    if not link then return 0 end
+    local id = tonumber(link:match("item:(%d+)"))
+    local p = id and Rewards.WeaponPower(id)
+    return p and p.dps
+end
+
+-- For the rewards page: how much more damage per second than the weapon you fight with (only the
+-- types your class levels with), and yours. Third value true: still loading.
+function Rewards.DamageGain(itemId, f)
+    local _, class = UnitClass("player")
+    local tip = TIP[class or ""]
+    if not (tip and tip.w[f.subId] and f.equipLoc ~= "INVTYPE_WEAPONOFFHAND") then return nil end
+    local mine = MyPower(tip.slot)
+    if not mine then return nil end
+    local p = Rewards.WeaponPower(itemId)
+    if not p then
+        local gi = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+        return nil, nil, not (gi and gi(itemId))
+    end
+    if p.cant or p.dps <= mine then return nil end
+    return p.dps - mine, mine
+end
+
+-- Will its quest giver talk to your faction? (QuestieDB lists some quests for every race.)
+local function Friendly(qid)
+    local info = QCB.StarterInfo(qid)
+    if not info or info == true or info.kind ~= "npc" then return true end
+    local f = get(ns.DB.Npc, "friendlyToFaction", info.id)
+    local mine = UnitFactionGroup("player") == "Alliance" and "A" or "H"
+    return type(f) ~= "string" or f == "" or f:find(mine, 1, true) ~= nil
+end
+
+-- What's left to do for a quest: its quests not done yet, the hardest one's level, the dungeon,
+-- and whether something elite outside a dungeon stands in the way
+local function WayTo(qid, level)
+    local path = QCB.UnlockPath(qid)
+    if not path then return nil end
+    local way = { n = 0, level = 0, req = 0, ids = {} }
+    for _, id in ipairs(path) do
+        if not QCB.IsCompleted(id) then
+            local q = QCB.quests[id]
+            if not q or not Friendly(id) then return nil end
+            way.n = way.n + 1
+            way.ids[way.n] = id
+            way.req = math.max(way.req, q.req or 0)
+            local d = QCB.DungeonOf(id)
+            if d then way.dungeon = d else
+                way.level = math.max(way.level, q.level or 0)
+                if QCB.ZoneGuide.EliteFor(id, level) then way.elite = true end
+            end
+        end
+    end
+    return way
+end
+
+-- All the weapon rewards your class levels with: { itemId, questId, level }. A quest with
+-- several keeps them all; the damage decides.
+local pool, poolFor
+local function Pool()
+    local _, class = UnitClass("player")
+    local tip = TIP[class or ""]
+    if not tip or not Rewards.Build() then return nil end
+    if poolFor == entries and #entries == (pool and pool.from or -1) then return pool, tip end
+    pool, poolFor = { from = #entries }, entries
+    for _, e in ipairs(entries) do
+        local f, q = Facts(e.itemId), QCB.quests[e.questId]
+        if f.classId == CLASS_WEAPON and tip.w[f.subId] and f.inGame and q and not q.repeatable
+            and f.equipLoc ~= "INVTYPE_WEAPONOFFHAND" and (q.level or 0) >= TIP_MIN then
+            local only = get(ns.DB.Quest, "requiredClasses", e.questId)
+            table.insert(pool, { class = type(only) == "number" and only ~= 0, itemId = e.itemId, questId = e.questId, level = q.level, two = f.equipLoc == "INVTYPE_2HWEAPON" })
+        end
+    end
+    return pool, tip
+end
+
+local function Good(e)
+    local p = Rewards.WeaponPower(e.itemId)
+    if not p then return nil end
+    return not p.cant and not (e.two and p.speed and p.speed < SLOW_2H) and p.dps or 0
+end
+
+-- The weapon worth getting now, or nil. Second value true: some items are still loading, ask
+-- again in a moment.
+function Rewards.WeaponTip(skip)
+    local level = UnitLevel("player") or 1
+    if level < TIP_MIN or level >= 58 then return nil end
+    local list, tip = Pool()
+    if not list then return nil end
+    local mine = MyPower(tip.slot)
+    if not mine then return nil, true end
+    local J = QCB.Journey
+    local here = QCB.Catchup.PlayerWorldPos()
+    local loading, found = false, {}
+    for _, e in ipairs(list) do
+        local q = QCB.quests[e.questId]
+        if not (skip and skip[e.itemId]) and (q.req or 0) <= level + 1 and e.level <= level + 4 and e.level >= level - 6
+            and not QCB.IsCompleted(e.questId) and Rewards.CanGet(e.itemId, e.questId)
+            and not (J.IsGoal and J.IsGoal(e.questId)) and not J.PlannedStep(e.questId) then
+            local dps = Good(e)
+            if dps == nil then loading = true
+            elseif dps > 0 and dps >= mine * (e.class and CLASS_GAIN or TIP_GAIN) then
+                local way = WayTo(e.questId, level)
+                local _, need = Levels(e.itemId)
+                local hi = way and way.dungeon and select(2, J.DungeonLevels(way.dungeon))
+                local lo = way and way.dungeon and J.DungeonLevels(way.dungeon)
+                local ok = way and way.n > 0 and way.n <= (e.class and CLASS_QUESTS or TIP_QUESTS) and (e.class or not way.elite) and way.level <= level + (e.class and 4 or 3)
+                    and way.req <= level + 1 and (need or 0) <= level + 3
+                    and not (way.dungeon and (J.NOT_A_DUNGEON_RUN[way.dungeon] or (lo or 0) > level + 1 or (hi or 60) < level - 3))
+                if ok then
+                    -- on this continent (no boat for a weapon)
+                    local info = QCB.StarterInfo(way.ids[1])
+                    local at = info and info ~= true and info.zone and info.x and QCB.Catchup.WorldPos(info)
+                    if QCB.IsOnQuest(way.ids[1]) or not (at and here) or at.cont == here.cont then
+                        table.insert(found, { itemId = e.itemId, questId = e.questId, dps = dps, mine = mine, way = way, need = need or 0, class = e.class })
+                    end
+                end
+            end
+        end
+    end
+    if loading then return nil, true end
+    if #found == 0 then return nil end
+    table.sort(found, function(a, b)
+        if a.dps ~= b.dps then return a.dps > b.dps end
+        if a.way.n ~= b.way.n then return a.way.n < b.way.n end
+        return a.itemId < b.itemId
+    end)
+    for _, c in ipairs(found) do
+        -- how long you'd keep it: until a quest you can do alone gives a clearly better one
+        local from, lasts = math.max(level, c.need, c.way.req), 60
+        for _, e in ipairs(list) do
+            if e.level > level and e.level - from < TIP_LASTS + 6 and e.level - from < lasts and not QCB.DungeonOf(e.questId)
+                and not QCB.IsCompleted(e.questId) then
+                local dps = Good(e)
+                if dps == nil then loading = true
+                elseif dps >= c.dps * TIP_BETTER and Rewards.CanGet(e.itemId, e.questId) then
+                    local way = WayTo(e.questId, e.level)
+                    if way and not way.elite and not way.dungeon and way.n <= TIP_QUESTS then lasts = math.max(0, e.level - from) end
+                end
+            end
+        end
+        if loading then return nil, true end
+        if lasts >= TIP_LASTS then
+            c.lasts = lasts
+            return c
+        end
+    end
+    return nil
+end
+
+-- The tip to show, kept until you add it or say no. Off unless you turn it on.
+local tipAt, tipKey, tipNow, tipTries = 0, nil, nil, 0
+function Rewards.CurrentTip()
+    local J = QCB.Journey
+    if not (QCB.db and QCB.db.weaponTips and J and J.IsActive() and J.plan) then return nil end
+    local s = J.State()
+    s.weaponNo = s.weaponNo or {}
+    local level = UnitLevel("player") or 1
+    local _, class = UnitClass("player")
+    local slot = TIP[class or ""] and TIP[class].slot
+    local key = level .. "|" .. tostring(slot and GetInventoryItemLink and GetInventoryItemLink("player", slot)) .. "|" .. tostring(QCB.statusEpoch)
+    local now = GetTime()
+    if InCombatLockdown and InCombatLockdown() then return tipNow end
+    if key ~= tipKey then
+        if now - tipAt < 10 then return tipNow end
+        tipKey, tipTries = key, 0
+    elseif not (tipTries > 0 and now - tipAt >= 3) then
+        return tipNow
+    end
+    tipAt = now
+    -- one tip, then quiet for a few levels
+    local last = s.weaponTipLast
+    if last and last.item ~= (tipNow and tipNow.itemId) and level < last.level + TIP_EVERY and s.weaponNo[last.item] then
+        tipNow, tipTries = nil, 0
+        return nil
+    end
+    local ok, tip, loading = pcall(Rewards.WeaponTip, s.weaponNo)
+    if not ok then tip, loading = nil, nil end
+    tipTries = loading and tipTries < 10 and tipTries + 1 or 0
+    if loading then return tipNow end
+    tipNow = tip
+    if tip and not (last and last.item == tip.itemId) then
+        s.weaponTipLast = { item = tip.itemId, level = level }
+        J.Diary("weapon tip", ("%s from %s: %.1f, yours %.1f"):format(tostring((Rewards.ItemDisplay(tip.itemId))), QCB.QuestName(tip.questId), tip.dps, tip.mine))
+    end
+    return tipNow
+end
+
+-- Your answer: add its quest to the journey, or never show this one again
+function Rewards.AnswerTip(add)
+    local tip, J = tipNow, QCB.Journey
+    if not tip then return end
+    local s = J.State()
+    s.weaponNo = s.weaponNo or {}
+    s.weaponNo[tip.itemId] = true
+    s.weaponTipLast = { item = tip.itemId, level = UnitLevel("player") or 1 }
+    tipNow = nil
+    if add then J.AddGoal(tip.questId, "fits", tip.itemId) else J.Diary("weapon tip", "not this one") end
+end
+
+-- "Leaders of the Fang, 3 quests, then Wailing Caverns with a group"
+function Rewards.TipText(tip)
+    local w = tip.way
+    local quests = w.n == 1 and "1 quest" or (w.n .. " quests")
+    return ("%s: %s%s"):format(QCB.QuestName(tip.questId), quests,
+        w.dungeon and (", " .. (QCB.DungeonName(w.dungeon) or "a dungeon") .. " with a group") or w.elite and ", some with a group" or "")
+end

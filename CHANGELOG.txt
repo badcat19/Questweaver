@@ -1,5 +1,58 @@
 Questweaver changelog
 
+5.15.0 - Chain rewards, weapon tips, a dark look
+- A whole chain you add stays on top of your journey until it's done, and the rest is planned from
+  where it ends. "Do this next" on one of its quests puts the chain on top, "Do it later" lets it go.
+- Quest chains: the last quests of a chain show their rewards right under them, in the diagram and
+  the list (from QuestieDB). Quests on the way that give something have its icon. Click a reward to
+  add it to your journey.
+- Quest rewards, Gear for me: weapons count by their damage too, not only their item level, and the
+  weapon tip from the journey comes first. New filter "Dungeons only"; dungeon rewards name their dungeon.
+- New, off by default: weapon tips on the journey (Options, Notifications). One line when a quest
+  gives a weapon much better than yours that you'd keep for levels, with the quests left and the
+  dungeon. Add it to your journey, or say "Not this one" and it won't come back. Not for druids.
+- New look: EllesmereUI Dark (Options, Look): near-black windows, thin gray lines and white titles.
+  Quest names, NPCs, mobs, items and quest status keep their colors.
+- Quest tooltips list the rewards, and Search shows their icons.
+- Animals that live all over a zone (raptors, plainstriders and zhevras in the Barrens) are
+  killed on the way of your other quests. Before, the journey sent you out for them alone and
+  straight back.
+- Tracker: the step you're on also shows what to kill while you walk ("While you walk: 0/12
+  Raptor Head").
+- Journey: a hand-in that gives almost no XP at your level any more doesn't pull you
+  away from better quests; it waits until you're near.
+- Fixed: the journey could send you out of your starting zone too early. Right after a hand-in,
+  an NPC's next quest can take a moment to show up; the journey took it as "not offered" and
+  dropped it with the quests that need it (The Mindless Ones in Deathknell).
+- A quest dropped that way comes back when its NPC does offer it.
+- When a quest you finished early is handed in on an earlier visit, the same NPC's next quests
+  are picked up on that visit too, not on a second trip.
+- Targets: "?" while you have a quest to hand in there, "!" once only pickups are left.
+- Tracker: what's left to kill or collect is listed first. A short list could show only the
+  finished ones.
+- Tier 0.5 goal: follows the new versions of the quests in QuestieDB's latest update.
+- Level 60: a zone you choose (Mount Hyjal) is planned nearly whole, each chain from its first
+  quest. Before, it took the best XP first, a few quests at a time, and sent you back and forth
+  across the zone for the rest.
+- Level 60: hand-ins in other zones wait until the zone you chose is done.
+- Level 60: a quest you pick up yourself in a zone you chose joins the route.
+- A quest you picked up yourself is finished before the route leaves its valley, not on a second
+  trip.
+- Fixed: the arrow disappeared when your next step was in another zone (Orgrimmar from Razor
+  Hill). It now points there, as long as it's on the same continent.
+- Fixed: no arrow on a "Travel to ..." step. It now points to the first step you do there.
+- Fixed: a quest with items from two zones (the shaman's Call of Fire: Reagent Pouch in Durotar,
+  Fire Tar in the Barrens) kept pointing at the first mobs after you had their item.
+- Fixed: skipping a "get this item" step and bringing it back could remove the quest's other
+  item steps.
+- Fixed: small quests with little XP were left out of the journey, and the bigger ones they
+  unlock with them (Jorn Skyseer, then Ishamuhale in the Barrens). They are now picked together.
+- Fixed: no arrow for quest items a person gives you (The Warsong Reports: the scout, the runner
+  and the outrider in Ashenvale). Friendly people show as "Talk to", not "Kill".
+- The journey log also keeps how long each step took: walking, fighting, flying, standing still.
+  It stays in your saved variables, nothing is sent anywhere.
+- EllesmereUI look: the journey arrow is now a thin, winged chevron instead of a solid arrow.
+
 5.14.1 - Pet trainer fix
 - Fixed: a Lua error at a hunter's pet trainer ("Missing on/off parameter in
   SetTrainerServiceTypeFilter"). A pet trainer's list is no longer read as your class spells,

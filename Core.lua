@@ -9,6 +9,18 @@ local QCB = {}
 ns.QCB = QCB
 _G.Questweaver = QCB
 
+-- Plain color textures: kept, so the dark look (Skin.lua) can turn them gray
+QCB.fills = setmetatable({}, { __mode = "k" })
+function QCB.Fill(tex, r, g, b, a)
+    local c = QCB.fills[tex]
+    if not c then c = {}; QCB.fills[tex] = c end
+    c[1], c[2], c[3], c[4] = r, g, b, a or 1
+    if QCB.Mono() and not tex.item then r, g, b = QCB.Skin.Gray(r, g, b) end
+    tex:SetColorTexture(r, g, b, a or 1)
+end
+-- Is the dark look on?
+function QCB.Mono() return QCB.Skin ~= nil and QCB.Skin.mono == true end
+
 QCB.MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\"
 QCB.ICON = QCB.MEDIA .. "icon"      -- full icon with its gold ring (chat, titles, addon list)
 QCB.EMBLEM = QCB.MEDIA .. "emblem"  -- the same without the ring, for round frames that have their own
@@ -1003,6 +1015,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
                 popupOnGuideLoad = true, -- open the RestedXP check when a new guide loads
                 chatMessages = false,    -- automatic chat messages (opt-in)
                 sounds = false,          -- alert sounds (opt-in)
+                weaponTips = false,      -- a line on the journey for very good quest weapons (opt-in)
                 tooltipLines = false,    -- "Missing quest" line on mob tooltips (opt-in)
                 targetWarning = false,   -- big on-screen warning when targeting such a mob (opt-in)
                 zoneTips = false,        -- chat tips for non-guide quests in the zone (opt-in)
@@ -1044,6 +1057,8 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
         if event == "QUEST_ACCEPTED" then
             local questId = arg2 or arg1 -- classic: (logIndex, questId); modern: (questId)
             if type(questId) == "number" then DB.ClearNotOffered(questId) end
+        elseif event == "QUEST_TURNED_IN" then
+            QCB.lastTurnIn = GetTime and GetTime() or time()
         end
         ScheduleRefresh()
     end
@@ -1207,6 +1222,7 @@ function QCB.QuietRXP()
 end
 if C_Timer and C_Timer.NewTicker then C_Timer.NewTicker(3, function() pcall(QCB.QuietRXP) end) end
 
+local TURNIN_GRACE = 20 -- seconds after a hand-in when "not offered" isn't trusted
 function QCB.CheckQuestGiver(event)
     if not QCB.quests then return end
     QCB.InvalidateStatus() -- a turn-in at this NPC may have just changed what's available
@@ -1243,23 +1259,31 @@ function QCB.CheckQuestGiver(event)
         ids[id] = true
     end
 
+    -- right after a hand-in the NPC's list can still be the one from before it: Shadow Priest
+    -- Sarvis's list without The Mindless Ones while Rude Awakening was being handed in (Deathknell,
+    -- 2026-12-11) dropped the whole valley. What's there still counts; nothing is marked missing.
+    local now = GetTime and GetTime() or time()
+    local justHandedIn = QCB.lastTurnIn and (now - QCB.lastTurnIn) < TURNIN_GRACE
+
     local greenRange = GetQuestGreenRange and GetQuestGreenRange() or 8
     local npcName = UnitName("npc")
     if issecretvalue and issecretvalue(npcName) then npcName = nil end
-    local changed = false
+    local changed, back = false, nil
     for _, qid in ipairs(list) do
         if ids[qid] or titles[QCB.QuestName(qid)] then
-            DB.ClearNotOffered(qid)
+            if DB.ClearNotOffered(qid) then back = back or {}; table.insert(back, qid) end
         else
             local q = QCB.quests[qid]
             local trivial = q and (UnitLevel("player") - (q.level or 0)) > greenRange -- may be hidden as "trivial"
-            if q and not q.repeatable and not trivial and QCB.Status(qid) == ST.AVAILABLE then
+            if q and not q.repeatable and not trivial and not justHandedIn and QCB.Status(qid) == ST.AVAILABLE then
                 DB.MarkNotOffered(qid, npcName)
                 changed = true
             end
         end
     end
     if changed then ScheduleRefresh() end
+    -- offered after all (marked missing on an earlier visit): the journey takes it back
+    if back and QCB.Journey and QCB.Journey.OfferedAgain then QCB.Journey.OfferedAgain(back) end
 end
 
 -- /qw status: everything needed to diagnose "it doesn't work for me" from a chat screenshot

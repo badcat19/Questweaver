@@ -80,16 +80,16 @@ local function Build()
     art:SetHeight(HEADER_H)
     local path = "Interface\\Glues\\LoadingScreens\\LoadScreenScholomance"
     local have = not GetFileIDFromPath or GetFileIDFromPath(path) ~= nil
-    if have and QCB.db.backgroundArt ~= false and art:SetTexture(path) ~= false then
+    if have and QCB.db.backgroundArt ~= false and not QCB.Mono() and art:SetTexture(path) ~= false then
         local frac = (HEADER_H / (W - 10)) * (4 / 3)
         local top = math.max(0, 0.45 - frac / 2)
         art:SetTexCoord(0, 1, top, top + frac)
         art:SetVertexColor(0.5, 0.5, 0.5)
     else
-        art:SetColorTexture(0.1, 0.07, 0.04, 1)
+        QCB.Fill(art, 0.1, 0.07, 0.04, 1)
     end
     local line = f:CreateTexture(nil, "BORDER")
-    line:SetColorTexture(0.8, 0.63, 0.27, 0.6)
+    QCB.Fill(line, 0.8, 0.63, 0.27, 0.6)
     line:SetPoint("TOPLEFT", art, "BOTTOMLEFT")
     line:SetPoint("TOPRIGHT", art, "BOTTOMRIGHT")
     line:SetHeight(1)

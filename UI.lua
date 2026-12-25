@@ -100,10 +100,10 @@ function QCB.AddToJourney(id)
 end
 
 -- Add quests as goals (skipping done ones); says how many went in
-local function AddGoals(ids, itemId)
+local function AddGoals(ids, itemId, mode)
     local J = QCB.Journey
     for _, g in ipairs(ids) do
-        if not QCB.IsCompleted(g) then J.AddGoal(g, "fits", itemId) end
+        if not QCB.IsCompleted(g) then J.AddGoal(g, mode or "fits", itemId) end
     end
     QCB.Refresh()
 end
@@ -220,7 +220,7 @@ function QCB.ShowQuestMenu(id, anchor, chain)
         local left = 0
         for _, c in ipairs(list) do if not QCB.IsCompleted(c) then left = left + 1 end end
         items[#items + 1] = { text = ("Add the whole chain (%d quests)"):format(left),
-                              run = function() AddGoals(openEnds) end }
+                              run = function() AddGoals(openEnds, nil, "next") end } -- (stays on top)
     end
     local gear = QCB.Rewards and QCB.Rewards.GearOf and QCB.Rewards.GearOf(list) or {}
     local shown = 0
@@ -254,6 +254,7 @@ function QCB.ShowQuestMenu(id, anchor, chain)
         local b = MenuButton(m, i)
         b.run, b.itemId = it.run, it.itemId
         b.icon:SetShown(it.icon ~= nil)
+        b.icon.item = true
         if it.icon then b.icon:SetTexture(it.icon) end
         b.text:ClearAllPoints()
         b.text:SetPoint("LEFT", it.icon and 24 or 4, 0)
@@ -328,6 +329,16 @@ function QCB.ShowQuestTooltip(owner, id, clickHints)
     if QCB.Guide and QCB.UseRXP() and QCB.Guide.IsGuideQuest(id) then
         GameTooltip:AddLine("Part of your current RestedXP guide", 0.4, 1, 0.4)
     end
+    local gifts = QCB.Rewards and QCB.Rewards.For and QCB.Rewards.For(id) or {}
+    if #gifts > 0 then
+        GameTooltip:AddLine(#gifts == 1 and "Reward:" or "Rewards:", 1, 0.82, 0)
+        for _, it in ipairs(gifts) do
+            local c = it.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[it.quality]
+            local v = it.usable and 1 or 0.55
+            GameTooltip:AddLine(("|T%s:14:14:0:0:64:64:5:59:5:59|t %s"):format(it.icon, it.name),
+                it.usable and c and c.r or v, it.usable and c and c.g or v, it.usable and c and c.b or v)
+        end
+    end
     local jl, jr, jg, jb = JourneyTipLine(id)
     if jl then GameTooltip:AddLine(jl, jr, jg, jb) end
     GameTooltip:AddLine(" ")
@@ -371,12 +382,12 @@ end
 
 -- Title bar
 local titleBar = f:CreateTexture(nil, "BORDER")
-titleBar:SetColorTexture(0.1, 0.07, 0.04, 1)
+QCB.Fill(titleBar, 0.1, 0.07, 0.04, 1)
 titleBar:SetPoint("TOPLEFT", 5, -5)
 titleBar:SetPoint("TOPRIGHT", -5, -5)
 titleBar:SetHeight(TITLE_H - 5)
 local titleLine = f:CreateTexture(nil, "BORDER")
-titleLine:SetColorTexture(0.8, 0.63, 0.27, 0.8)
+QCB.Fill(titleLine, 0.8, 0.63, 0.27, 0.8)
 titleLine:SetPoint("TOPLEFT", titleBar, "BOTTOMLEFT")
 titleLine:SetPoint("TOPRIGHT", titleBar, "BOTTOMRIGHT")
 titleLine:SetHeight(1)
@@ -419,10 +430,10 @@ heroArt:SetPoint("TOPLEFT", 5, -TITLE_H)
 heroArt:SetPoint("TOPRIGHT", -5, -TITLE_H)
 heroArt:SetHeight(HERO_H)
 local heroShade = f:CreateTexture(nil, "BACKGROUND", nil, 2)
-heroShade:SetColorTexture(0, 0, 0, 0.45)
+QCB.Fill(heroShade, 0, 0, 0, 0.45)
 heroShade:SetAllPoints(heroArt)
 local heroLine = f:CreateTexture(nil, "BORDER")
-heroLine:SetColorTexture(0.8, 0.63, 0.27, 0.5)
+QCB.Fill(heroLine, 0.8, 0.63, 0.27, 0.5)
 heroLine:SetPoint("TOPLEFT", heroArt, "BOTTOMLEFT")
 heroLine:SetPoint("TOPRIGHT", heroArt, "BOTTOMRIGHT")
 heroLine:SetHeight(1)
@@ -483,7 +494,7 @@ end
 
 local heroArtKey
 local function UpdateHeroArt()
-    local off = QCB.db and QCB.db.backgroundArt == false
+    local off = QCB.db and (QCB.db.backgroundArt == false or QCB.Mono())
     local key = off and "off" or "on"
     if key == heroArtKey then return end
     heroArtKey = key
@@ -492,7 +503,7 @@ local function UpdateHeroArt()
         QCB.heroArtUsed = art.name
     else
         heroArt:SetTexCoord(0, 1, 0, 1)
-        heroArt:SetColorTexture(0.07, 0.07, 0.08, 1)
+        QCB.Fill(heroArt, 0.07, 0.07, 0.08, 1)
         QCB.heroArtUsed = "none"
     end
 end
@@ -658,7 +669,7 @@ local mainScroll, mainChild = MakeScroll(ZONE_W + 24, CONTENT_Y, CONTENT_W, FRAM
 -- Panels behind the zone list (dark) and the content (parchment, darkened so the light text
 -- stays readable)
 local listBg = f:CreateTexture(nil, "BACKGROUND", nil, 1)
-listBg:SetColorTexture(0, 0, 0, 0.5)
+QCB.Fill(listBg, 0, 0, 0, 0.5)
 listBg:SetPoint("TOPLEFT", 10, LIST_Y + 4)
 listBg:SetPoint("BOTTOMRIGHT", f, "BOTTOMLEFT", ZONE_W + 6, 38)
 
@@ -687,7 +698,7 @@ local function AvailablePanels()
 end
 
 local function UpdateContentBg()
-    local off = QCB.db and QCB.db.backgroundArt == false
+    local off = QCB.db and (QCB.db.backgroundArt == false or QCB.Mono())
     local art = (not off) and AvailablePanels()[1] or nil
     local w, h = CONTENT_W + 30, FRAME_H + CONTENT_Y - 22 - LEGEND_H
     local ok = false
@@ -695,7 +706,7 @@ local function UpdateContentBg()
     if not ok then
         contentBg:SetHorizTile(false); contentBg:SetVertTile(false)
         contentBg:SetTexCoord(0, 1, 0, 1)
-        contentBg:SetColorTexture(0.07, 0.06, 0.05, 1)
+        QCB.Fill(contentBg, 0.07, 0.06, 0.05, 1)
     end
     QCB.parchmentUsed = (ok and art.name) or "Plain dark"
 end
@@ -897,7 +908,7 @@ local zoneRows = Pool(function()
     b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
     b.sel = b:CreateTexture(nil, "BACKGROUND")
     b.sel:SetAllPoints()
-    b.sel:SetColorTexture(0.9, 0.72, 0.3, 0.25)
+    QCB.Fill(b.sel, 0.9, 0.72, 0.3, 0.25)
     b.text = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     b.text:SetPoint("LEFT", 4, 0)
     b.text:SetPoint("RIGHT", -2, 0)
@@ -912,8 +923,9 @@ local chainRows = Pool(function()
     b:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight", "ADD")
     b.bg = b:CreateTexture(nil, "BACKGROUND")
     b.bg:SetAllPoints()
-    b.bg:SetColorTexture(1, 1, 1, 0.06)
+    QCB.Fill(b.bg, 1, 1, 1, 0.06)
     b.bar = b:CreateTexture(nil, "BORDER") -- progress bar along the bottom
+    b.bar.item = true -- (shows the status: keeps its color)
     b.bar:SetPoint("BOTTOMLEFT", 0, 0)
     b.bar:SetHeight(2)
     b.arrow = b:CreateTexture(nil, "ARTWORK")
@@ -956,7 +968,7 @@ local questRows = Pool(function()
     -- marks the quest you came for (search result, guide panel)
     r.focus = r:CreateTexture(nil, "BACKGROUND")
     r.focus:SetAllPoints()
-    r.focus:SetColorTexture(1, 0.82, 0, 0.22)
+    QCB.Fill(r.focus, 1, 0.82, 0, 0.22)
     r.focus:Hide()
     r.status = r:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     r.status:SetPoint("LEFT", 18, 0)
@@ -1043,6 +1055,7 @@ local function FillQuestRow(row, id, stepText)
     end
 end
 
+local RewardIcons
 local STATE_RANK = { progress = 1, available = 2, later = 3, complete = 4 }
 local BAR_COLOR = {
     complete = { 0.35, 0.85, 0.35 }, progress = { 1, 0.8, 0.2 },
@@ -1060,6 +1073,15 @@ local ENDGAME_VIEW = "endgame"
 ----------------------------------------------------------------------------------------------
 
 local MAX_RESULTS = 150
+
+-- The rewards of a quest as small icons, for a line of text
+function RewardIcons(id)
+    local out = ""
+    for _, it in ipairs(QCB.Rewards and QCB.Rewards.For and QCB.Rewards.For(id) or {}) do
+        out = out .. ("|T%s:14:14:0:0:64:64:5:59:5:59|t"):format(it.icon)
+    end
+    return out
+end
 
 local function LayoutSearch()
     local text = QCB.searchText
@@ -1115,6 +1137,9 @@ local function LayoutSearch()
         elseif s == ST.LOCKED and QCB.blockReason[id] then
             r.giver:SetText("|cffff8050" .. QCB.blockReason[id] .. "|r")
         end
+        -- what the quest gives, as small icons (the tooltip has the names)
+        local marks = RewardIcons(id)
+        if marks ~= "" then r.giver:SetText(marks .. " " .. (r.giver:GetText() or "")) end
         y = y + 19
     end
     mainChild:SetHeight(math.max(y, 1))
@@ -1325,7 +1350,8 @@ local function LayoutGuide()
         r:SetAlpha(rec.passed and 0.6 or 1)
         local look = Diagram.LOOK
         if kind == "skip" then
-            r.bg:SetColorTexture(0.6, 0.1, 0.1, 0.16)
+            QCB.Fill(r.bg, 0.6, 0.1, 0.1, 0.16)
+            r.icon.item = true
             r.icon:SetTexture(look[ST.LOCKED].icon)
             if rec.alt then
                 r.sub:SetText("|cff40ff40Skip - you did the alternative:|r " .. QCB.QuestName(rec.alt))
@@ -1345,7 +1371,8 @@ local function LayoutGuide()
                 r.mapQuest = nil
             end
         else
-            r.bg:SetColorTexture(0.6, 0.35, 0.05, 0.16)
+            QCB.Fill(r.bg, 0.6, 0.35, 0.05, 0.16)
+            r.icon.item = true
             r.icon:SetTexture(look[ST.AVAILABLE].icon)
             if rec.collectItem then
                 local item = QCB.get(QCB.DB.Item, "name", rec.collectItem) or "an item"
@@ -1445,7 +1472,8 @@ local function LayoutBags()
         r:SetPoint("TOPLEFT", 0, -y)
         r:SetAlpha(1)
         r.itemId, r.link, r.questId, r.rec = e.id, e.link, res.quest, nil
-        r.bg:SetColorTexture(look.bg[1], look.bg[2], look.bg[3], 0.14)
+        QCB.Fill(r.bg, look.bg[1], look.bg[2], look.bg[3], 0.14)
+        r.icon.item = true -- item icons keep their colors in the dark look
         r.icon:SetTexture(e.icon or 134400)
         local name = e.link or ("item " .. e.id)
         r.name:SetText(("%s%s"):format(name, e.count > 1 and (" |cffffffffx" .. e.count .. "|r") or ""))
@@ -1557,7 +1585,7 @@ local function WishBar()
     b:SetSize(CONTENT_W - 4, 44)
     b.bg = b:CreateTexture(nil, "BACKGROUND")
     b.bg:SetAllPoints()
-    b.bg:SetColorTexture(1, 0.82, 0, 0.08)
+    QCB.Fill(b.bg, 1, 0.82, 0, 0.08)
     b.title = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     b.title:SetPoint("TOPLEFT", 8, -6)
     b.title:SetPoint("RIGHT", -190, 0)
@@ -1807,6 +1835,7 @@ local function LayoutRewards()
     chip((flt.canGet and CHECK or "") .. "Can get now", flt.canGet, function() flt.canGet = not flt.canGet end)
     chip((flt.usable and CHECK or "") .. "Usable by me", flt.usable, function() flt.usable = not flt.usable end)
     chip((flt.hideDone and CHECK or "") .. "Hide done", flt.hideDone, function() flt.hideDone = not flt.hideDone end)
+    chip((flt.dungeon and CHECK or "") .. "Dungeons only", flt.dungeon, function() flt.dungeon = not flt.dungeon end)
     newRow()
     for _, k in ipairs({ { "any", "Any level" }, { "now", "Up to my level" }, { "soon", "Next 5 levels" } }) do
         chip(k[2], flt.level == k[1], function() flt.level = k[1] end)
@@ -1873,6 +1902,10 @@ local function LayoutRewards()
             lv = lv .. (e.kind == "bag" and ("  |cff40ff40+%d slots|r |cff808080(your smallest bag has %d)|r"):format(e.gain, e.have or 0)
                 or ("  |cff40ff40+%d|r |cff808080over your %s (%d)|r"):format(e.gain, e.slotName or "slot", e.have or 0))
         end
+        if e.dps then
+            lv = lv .. ("  |cff40ff40+%.1f damage per second|r |cff808080(yours %.1f)|r"):format(e.dps, e.myDps)
+        end
+        if e.tip then lv = "  |cffffb040worth getting|r" .. lv end
         local planned = QCB.Journey and QCB.Journey.PlannedStep and QCB.Journey.PlannedStep(e.questId)
         if QCB.Journey and QCB.Journey.IsGoal(e.questId) then lv = lv .. "  |cffffb040your goal|r"
         elseif planned then lv = lv .. ("  |cffffb040on your route (step %d)|r"):format(planned) end
@@ -1890,10 +1923,13 @@ local function LayoutRewards()
         elseif r.maybeAfter then
             note = "|cffffb040May need " .. QCB.QuestName(r.maybeAfter) .. " first|r  "
         end
+        local dungeon = QCB.DungeonOf(e.questId)
+        if dungeon then where = "|r|cffff9a3a" .. (QCB.DungeonName(dungeon) or where) .. " (group)|r|cff808080" end
         r.sub:SetText(("%s%s %s  |cff808080[%d] %s%s|r"):format(note, StatusLabel(e.questId), QCB.QuestName(e.questId), e.level, where,
             e.chainText and (" - " .. e.chainText) or ""))
+        r.icon.item = true -- item icons keep their colors in the dark look
         r.icon:SetTexture(e.icon or 134400)
-        r.bg:SetColorTexture(1, 1, 1, e.done and 0.02 or 0.05)
+        QCB.Fill(r.bg, 1, 1, 1, e.done and 0.02 or 0.05)
         r:SetAlpha(e.done and 0.55 or 1)
         local info = (not e.done) and QCB.StarterInfo(e.questId)
         r.map:SetShown(info ~= nil and info ~= false and info.mapZone ~= nil and info.mapX ~= nil and info.mapX >= 0)
@@ -1931,8 +1967,9 @@ local function LayoutRewards()
                 r.name:SetText(("%s%s|r  |cffbbbbbb%s|r"):format(color and color.hex or "|cffffffff", name, e.typeText))
                 local known = R.BAG_SOURCE and R.BAG_SOURCE[e.itemId]
                 r.sub:SetText(known and ("|cffd8c8a0" .. known .. "|r") or "|cff808080Quest unknown in the data|r")
+                r.icon.item = true -- item icons keep their colors in the dark look
                 r.icon:SetTexture(e.icon or 134400)
-                r.bg:SetColorTexture(1, 1, 1, 0.03)
+                QCB.Fill(r.bg, 1, 1, 1, 0.03)
                 r:SetAlpha(0.85)
                 r.map:Hide(); r.chain:Hide(); r.guide:Hide(); r.journey:Hide(); r.want:Hide()
                 y = y + 38
@@ -2133,7 +2170,7 @@ local function LayoutJourney()
             r.num:SetText(added and "|cffff9a3a+|r" or "")
             r.text:SetText(("%s%s|r  |cff808080level %d-%d, %d quest%s%s|r"):format(added and "|cffff9a3a" or "|cffbbbbbb",
                 d.name, d.lo, d.hi, d.quests, d.quests == 1 and "" or "s", added and ", in your journey" or ""))
-            r.bg:SetColorTexture(0, 0, 0, 0)
+            QCB.Fill(r.bg, 0, 0, 0, 0)
             r.tip = added and "In your journey. Click to take it out."
                 or "Click to add it: its quests on the way, one run with a group, then the route goes on from your new level."
             y = y + 20
@@ -2152,11 +2189,12 @@ local function LayoutJourney()
         local r = endgameRows:Get()
         r:SetPoint("TOPLEFT", 0, -y)
         r:SetWidth(CONTENT_W - 4)
+        r.icon.item = true
         r.icon:SetTexture(icon)
         r.icon:SetDesaturated(false)
         r.name:SetText(name)
         r.sub:SetText(sub or "")
-        r.bg:SetColorTexture(0.25, 0.18, 0.08, lit and 0.5 or 0)
+        QCB.Fill(r.bg, 0.25, 0.18, 0.08, lit and 0.5 or 0)
         r.btn:SetShown(btnText ~= nil)
         if btnText then r.btn:SetText(btnText) end
         r.btnTip, r.onButton, r.onClick, r.tip = btnTip, onButton, onClick, tip
@@ -2360,7 +2398,7 @@ local function LayoutJourney()
                 r.remove:SetShown(it.remove ~= nil)
                 if it.remove then r.text:SetPoint("RIGHT", -76, 0) end
                 r.text:SetText(it.text .. ((it.done and "  |cff40ff40done|r") or (it.label and ("  |cffff9a3a> " .. it.label .. "|r")) or "  |cff808080not planned yet|r"))
-                r.bg:SetColorTexture(0, 0, 0, 0)
+                QCB.Fill(r.bg, 0, 0, 0, 0)
                 r.tip = it.tip
                 y = y + 20
             end
@@ -2391,7 +2429,7 @@ local function LayoutJourney()
             text = "|cff808080" .. text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "  (when you reach it)|r"
         end
         r.text:SetText(text)
-        r.bg:SetColorTexture(0.25, 0.18, 0.08, i == cur and 0.8 or 0)
+        QCB.Fill(r.bg, 0.25, 0.18, 0.08, i == cur and 0.8 or 0)
         r.tip = s.quest and "Click: open the quest's chain.  Right-click: do it next, later, or leave it out." or nil
         y = y + 20
     end
@@ -2426,7 +2464,7 @@ local function LayoutJourney()
             r.questId, r.skipId, r.unskipId, r.goalId, r.dungeonId = nil, nil, id, nil, nil
             r.num:SetText("")
             r.text:SetText("|cffbbbbbb" .. QCB.QuestName(id) .. "|r")
-            r.bg:SetColorTexture(0, 0, 0, 0)
+            QCB.Fill(r.bg, 0, 0, 0, 0)
             r.tip = "Click to put it back into your journey."
             y = y + 20
         end
@@ -2486,6 +2524,7 @@ local function LayoutEndgame()
         local inJourney = J.IsEndgameGoal(g.key)
         local r = endgameRows:Get()
         r:SetPoint("TOPLEFT", 0, -y)
+        r.icon.item = true
         r.icon:SetTexture((g.item and GetItemIcon and GetItemIcon(g.item)) or ENDGAME_ICONS[g.key] or "Interface\\Icons\\INV_Misc_QuestionMark")
         r.icon:SetDesaturated(not st.open and not st.done)
         local arrow = st.chain and (open[g.key] and "|cff808080[-]|r " or "|cff808080[+]|r ") or ""
@@ -2515,7 +2554,7 @@ local function LayoutEndgame()
             sub = (sub or "") .. (label and ("  |cffff9a3a> journey " .. label .. "|r") or "  |cffff9a3a> in your journey|r")
         end
         r.sub:SetText(sub or "")
-        r.bg:SetColorTexture(0.25, 0.18, 0.08, inJourney and 0.5 or 0)
+        QCB.Fill(r.bg, 0.25, 0.18, 0.08, inJourney and 0.5 or 0)
         r.onClick = st.chain and function() open[g.key] = not open[g.key] or nil end or nil
         r.tip = st.chain and "Click to see every quest of the chain." or nil
         r.btn:SetShown(st.open and not st.done and not st.blocked)
@@ -2550,7 +2589,7 @@ local function LayoutEndgame()
                     (label and ("  |cffff9a3a> journey " .. label .. "|r")
                     or ((d and ("  |cffff9a3a" .. (QCB.DungeonName(d) or "") .. "|r") or "") ..
                     ((QCB.quests[id] and QCB.quests[id].zone and not d) and ("  |cff808080" .. QCB.ZoneName(QCB.quests[id].zone) .. "|r") or ""))))
-                jr.bg:SetColorTexture(0, 0, 0, 0)
+                QCB.Fill(jr.bg, 0, 0, 0, 0)
                 jr.tip = "Click: open the quest's chain."
                 y = y + 20
             end
@@ -2590,6 +2629,7 @@ local function LayoutEndgame()
                 local farming = J.IsFarm(d)
                 local r = endgameRows:Get()
                 r:SetPoint("TOPLEFT", 0, -y)
+                r.icon.item = true
                 r.icon:SetTexture("Interface\\Icons\\INV_Misc_Bag_10")
                 r.icon:SetDesaturated(#need == 0)
                 r.name:SetText("|cffff9a3a" .. (QCB.DungeonName(d) or "") .. "|r")
@@ -2600,7 +2640,7 @@ local function LayoutEndgame()
                         #bosses > 0 and (": |cffff7060" .. table.concat(bosses, ", ") .. "|r") or ", from the dungeon's monsters",
                         farming and (J.StepRowText(nil, d) and ("  |cffff9a3a> journey " .. J.StepRowText(nil, d) .. "|r") or "  |cffff9a3a> in your journey|r") or ""))
                 end
-                r.bg:SetColorTexture(0.25, 0.18, 0.08, farming and 0.5 or 0)
+                QCB.Fill(r.bg, 0.25, 0.18, 0.08, farming and 0.5 or 0)
                 r.onClick, r.tip = nil, nil
                 r.btn:SetShown(#need > 0)
                 if farming then
@@ -2631,7 +2671,13 @@ QCB.OnJourneyChanged = function()
 end
 
 QCB.OnRewardsChanged = function()
-    if QCB.frame and QCB.frame:IsShown() and QCB.db.lastZone == REWARDS_VIEW and not QCB.searchText then QCB.Refresh() end
+    -- (zones and search show rewards too: once their names arrive)
+    local R = QCB.Rewards
+    if not (QCB.frame and QCB.frame:IsShown()) then return end
+    if (QCB.db.lastZone == REWARDS_VIEW and not QCB.searchText) or (R and R.waiting) then
+        if R then R.waiting = false end
+        QCB.Refresh()
+    end
 end
 
 -- Back: every page you leave (a zone, the journey, the Endgame page, a search, the page a quest
@@ -2818,7 +2864,7 @@ local function LayoutMain(resetScroll)
         end
         b.right:SetText(right)
         local c = BAR_COLOR[entry.state]
-        b.bar:SetColorTexture(c[1], c[2], c[3], 0.9)
+        QCB.Fill(b.bar, c[1], c[2], c[3], 0.9)
         b.bar:SetWidth(math.max(1, (CONTENT_W - 4) * entry.done / math.max(1, entry.total)))
         -- "Add to journey" on an open chain (journey mode, something left to do)
         b.chainRef = chain
@@ -2856,13 +2902,33 @@ local function LayoutMain(resetScroll)
                 canvas:SetPoint("TOPLEFT", mainChild, "TOPLEFT", 0, -(y + 2) / scale)
                 y = y + h + 12
             else
+                local followed = {}
+                for _, id in ipairs(chain.quests) do
+                    for pre in pairs(QCB.quests[id].orderSet or {}) do followed[pre] = true end
+                end
                 for _, id in ipairs(chain.quests) do
                     local r = questRows:Get()
+                    r.followed = followed[id]
                     r:SetPoint("TOPLEFT", 0, -y)
                     local step = (chain.depth[id] or 0) + 1
                     FillQuestRow(r, id, ("|cff808080%d.|r "):format(step))
                     if id == QCB.focusQuestId and QCB.focusChain == chain then scrollTarget = math.max(0, y - 40) end
                     y = y + 19
+                    -- the chain's last quests: what they give
+                    if not r.followed then
+                        local names = {}
+                        for _, it in ipairs(QCB.Rewards and QCB.Rewards.For and QCB.Rewards.For(id) or {}) do
+                            local c = it.quality and ITEM_QUALITY_COLORS and ITEM_QUALITY_COLORS[it.quality]
+                            table.insert(names, ("|T%s:14:14:0:0:64:64:5:59:5:59|t %s%s|r"):format(it.icon,
+                                (it.usable and c and c.hex) or (it.usable and "|cffffffff") or "|cff808080", it.name))
+                        end
+                        if #names > 0 then
+                            local fs = textRows:Get()
+                            fs:SetPoint("TOPLEFT", 82, -(y + 1))
+                            fs:SetText("|cff808080Gives:|r " .. table.concat(names, "   "))
+                            y = y + 19
+                        end
+                    end
                 end
                 y = y + 6
             end

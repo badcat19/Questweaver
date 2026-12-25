@@ -74,6 +74,9 @@ local OPTIONS = {
     { header = "Notifications (off unless you turn them on)" },
     { key = "chatMessages", label = "Chat messages",
       tip = "Automatic messages in chat. Replies to things you click or type are always shown." },
+    { key = "weaponTips", label = "Journey: tell me about very good weapons from quests",
+      tip = "One line in the journey window when a quest gives a weapon much better than yours that you'd keep for levels. Add it to your journey, or say no and it won't come back. Not for druids.",
+      onChange = TrackerRefresh },
     { key = "sounds", label = "Sounds",
       tip = "Play a warning sound for new guide problems and target warnings." },
 
@@ -102,10 +105,11 @@ local OPTIONS = {
     -- only listed when EllesmereUI is loaded (Skin.lua)
     { key = "look", choice = true, label = "Look",
       when = function() return QCB.Skin and QCB.Skin.Available() end,
-      tip = "Forever: the game's own look. EllesmereUI: Questweaver's windows in EllesmereUI's style. Going back to Forever needs a reload.",
+      tip = "Forever: the game's own look. EllesmereUI: Questweaver's windows in EllesmereUI's style. EllesmereUI Dark: near-black windows and white titles; quest colors stay. Changing it may need a reload.",
       get = function() return QCB.Skin.Look() end,
       set = function(v) QCB.Skin.SetLook(v) end,
-      choices = function() return { { key = "forever", name = "Forever" }, { key = "eui", name = "EllesmereUI" } } end },
+      choices = function() return { { key = "forever", name = "Forever" }, { key = "eui", name = "EllesmereUI" },
+          { key = "dark", name = "EllesmereUI Dark" } } end },
 }
 
 local function BuildControls(parent, topOffset)
@@ -356,7 +360,7 @@ local divider = canvas:CreateTexture(nil, "ARTWORK")
 divider:SetPoint("TOPLEFT", 16, -60)
 divider:SetPoint("TOPRIGHT", -16, -60)
 divider:SetHeight(1)
-divider:SetColorTexture(0.8, 0.63, 0.27, 0.5)
+QCB.Fill(divider, 0.8, 0.63, 0.27, 0.5)
 ScrollArea(canvas, "QuestweaverOptionsScroll", -64, 10, 560)
 
 -- Registered as soon as the addon loads (like Auctionator and others); the result is kept for
