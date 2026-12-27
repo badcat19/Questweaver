@@ -662,7 +662,7 @@ local function Save()
     local p = Journey.plan
     if not p then return end
     State().saved = { steps = p.steps, excluded = p.excluded, zones = p.zones, made = p.made, level = p.level,
-                      unplanned = p.unplanned, runsDone = p.runsDone, manual = p.manual, version = PLAN_VERSION, collects = true }
+                      unplanned = p.unplanned, runsDone = p.runsDone, manual = p.manual, version = PLAN_VERSION, collects = true, buys = true }
 end
 
 -- Every quest in your log that the data knows
@@ -977,7 +977,7 @@ function Journey.StepRowText(questId, farmDungeon)
     local i, s = Journey.StepRow(questId, farmDungeon)
     if not i then return nil end
     local what = s.kind == "farm" and "group run" or (s.kind == "accept" and "accept") or (s.kind == "turnin" and "turn in")
-        or (s.kind == "objectives" and "objectives") or (s.kind == "collect" and "get " .. Journey.ItemNames(s)) or Journey.StepLabel(s)
+        or (s.kind == "objectives" and "objectives") or (s.kind == "collect" and (s.buy and "buy " or "get ") .. Journey.ItemNames(s)) or Journey.StepLabel(s)
     local z = s.zone or s.toZone
     return ("step %d: %s%s"):format(i, what, z and (", " .. QCB.ZoneName(z)) or ""), i
 end
@@ -1319,7 +1319,9 @@ function Journey.Extend(reason, lockSteps)
             if s.top then s.held = s.waiting or nil end
             if s.quest then
                 if s.kind == "accept" then assume.accepted[s.quest] = true
-                elseif s.kind == "collect" then for _, it in ipairs(s.items or {}) do assume.collected[it.id] = true end
+                elseif s.kind == "collect" then for _, it in ipairs(s.items or {}) do
+                    if s.buy then assume.collected[s.quest .. ":" .. it.id] = true else assume.collected[it.id] = true end
+                end
                 elseif s.kind == "objectives" then assume.ready[s.quest] = true
                 elseif s.kind == "turnin" then assume.done[s.quest] = true end
             end
@@ -1386,7 +1388,16 @@ function Journey.Resume()
         if Journey.Manual() and not Journey.plan.manual then Journey.Replan("top level"); return end
         Journey.Update()
         -- a route saved before "get the item first" steps existed: planned again from here
-        if not saved.collects then Journey.Extend("items to get first", 0) end
+        if not saved.collects then Journey.Extend("items to get first", 0)
+        elseif not saved.buys then
+            -- and one saved before "buy it" steps, when a quest in it has something to buy
+            for _, s in ipairs(Journey.plan.steps) do
+                if s.kind == "objectives" and not s.done and QCB.ZoneGuide.BuyItems(s.quest) then
+                    Journey.Extend("items to buy", 0)
+                    break
+                end
+            end
+        end
         return
     end
     Journey.Replan("login")
@@ -1409,6 +1420,7 @@ end
 
 -- How many of each item a "get it first" step needs: one, or one per objective still open
 function Journey.CollectNeed(s, it)
+    if s.buy and it then return QCB.ZoneGuide.BuyNeed(s.quest, it.name) end
     if not s.each then return it and it.n or 1 end
     local n = 0
     local objs = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(s.quest)
@@ -1430,6 +1442,7 @@ end
 
 -- " from Samuel Fipps" / " from Crate of Candles" (nothing when the thing is the item itself)
 function Journey.CollectFrom(s)
+    if s.buy then return " from |cff40ff40" .. (s.who or "a vendor") .. "|r" end
     if s.mobs and #s.mobs > 0 then return " from |cffff7060" .. table.concat(s.mobs, ", ") .. "|r" end
     local things = {}
     for _, t in ipairs(s.things or {}) do
@@ -1476,6 +1489,39 @@ local function Waiting(s, gated)
     -- mobs still above you: you can pick the quest up, its objectives and turn-in wait
     if gated[s.quest] == "mobs" then return s.kind ~= "accept" end
     return gated[s.quest] == true
+end
+
+-- Raptors and plainstriders live all over: no trip of their own while something else in your log is
+-- close by. The nearest such step goes first and you kill them on the way (the tracker says "While
+-- you walk"). The owner hunted plainstriders next to the mushrooms of Fungal Spores, planned as
+-- another trip after handing in the plainstriders (2026-12-27).
+local RIDE_NEAR = 400 -- yards, as ZoneGuide.Walk counts them (1000: more walking, it left work behind)
+local function RideAlong(plan, current)
+    local ZG, C = QCB.ZoneGuide, QCB.Catchup
+    local s = current and plan.steps[current]
+    if not (s and s.kind == "objectives" and s.quest and not s.dungeon and not s.asked and ZG.RoamFor and ZG.RoamFor(s.quest)
+        and QCB.IsOnQuest(s.quest) and not Ready(s.quest)) then return false end
+    local here = C.PlayerWorldPos()
+    if not here then return false end
+    local best, bestD, first = nil, RIDE_NEAR, {}
+    for i = current, #plan.steps do
+        local x = plan.steps[i]
+        if not x.done and (x.kind == "travel" or x.kind == "fly") then break end
+        if x.quest and not x.done then
+            -- (its own first step left: not something you still have to loot or buy before it)
+            if not first[x.quest] and x.kind == "objectives" and not x.waiting and not x.skipped and not x.group and not x.dungeon
+                and x.place and QCB.IsOnQuest(x.quest) and not Ready(x.quest) and not ZG.RoamFor(x.quest) then
+                local d = ZG.Walk(here, C.WorldPos(x.place))
+                if d and d < bestD then best, bestD = i, d end
+            end
+            first[x.quest] = true
+        end
+    end
+    if not best then return false end
+    local x = table.remove(plan.steps, best)
+    table.insert(plan.steps, current, x)
+    Diary("on the way", ("%s first, %s while you walk"):format(QCB.QuestName(x.quest), QCB.QuestName(s.quest)))
+    return true
 end
 
 -- Quests whose accept needs a higher level than you have: they wait (with their objectives and
@@ -1692,6 +1738,7 @@ function Journey.Update(quiet)
         end
     end
     Walkthrough()
+    if RideAlong(plan, current) then Walkthrough() end
     -- about to leave a valley, cave or camp while a quest there just opened up (the one you
     -- handed in unlocked it): pick it up before you go
     -- The same for a quest in your log with something left to do there (one you picked up yourself
@@ -1899,7 +1946,7 @@ function Journey.StepLabel(s)
     local q = s.quest and QCB.QuestName(s.quest)
     if s.kind == "accept" then return "Accept " .. q end
     if s.kind == "turnin" then return "Turn in " .. q end
-    if s.kind == "collect" then return "Get " .. Journey.ItemNames(s) .. " for " .. q end
+    if s.kind == "collect" then return (s.buy and "Buy " or "Get ") .. Journey.ItemNames(s) .. " for " .. q end
     if s.kind == "objectives" then return q .. " (objectives)" end
     if s.kind == "train" then return "Train new spells" end
     if s.kind == "travel" then return "Travel to " .. tostring(QCB.ZoneName(s.toZone)) end
@@ -2110,7 +2157,10 @@ function Journey.MoveQuest(questId, where)
             end
         end
     end
-    for k, s in ipairs(mine) do table.insert(rest, at + k - 1, s) end
+    for k, s in ipairs(mine) do
+        s.asked = where == "next" or nil -- (you want it now: nothing goes before it)
+        table.insert(rest, at + k - 1, s)
+    end
     plan.steps = rest
     Journey.PlaceTraining()
     Diary(where == "next" and "do next" or "do later", QCB.QuestName(questId))
@@ -3073,7 +3123,7 @@ function Journey.StepText(s)
         return ("Accept %s%s"):format(name, s.who and ("  |cff9c8f76" .. s.who .. "|r") or "")
     elseif s.kind == "collect" then
         local from = Journey.CollectFrom(s)
-        return ("%sGet |cff7db8ff%s|r%s  |cff9c8f76%s|r"):format(s.group and "|cffff9a3aGroup|r: " or "",
+        return ("%s%s |cff7db8ff%s|r%s  |cff9c8f76%s|r"):format(s.group and "|cffff9a3aGroup|r: " or "", s.buy and "Buy" or "Get",
             Journey.ItemNames(s), from, QCB.QuestName(s.quest))
     elseif s.kind == "objectives" then
         local progress

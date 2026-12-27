@@ -93,6 +93,8 @@ The quest, NPC, object, item, zone and quest XP data comes from **QuestieDB**, t
 
 A few quest rewards QuestieDB doesn't have yet (like the Hyjal Postal Satchel) were checked against Wowhead's WoW: Forever pages and are listed in `Rewards.lua` until QuestieDB has them.
 
+The walking distances (`Data\Roads.lua`) were worked out from the terrain data of [Shortest Path Forever](https://github.com/cjber/shortest-path-forever) by Cillian Berragan (GPL-3.0-or-later), which is built from the game's files. Thank you!
+
 Questweaver is not affiliated with or endorsed by the Questie project or RestedXP.
 
 Questweaver was written by gr55nh0rn with the help of an AI assistant (Claude).

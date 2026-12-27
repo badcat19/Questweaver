@@ -762,7 +762,7 @@ do
         function() if QCB.Share then QCB.Share.ShowCoffee() end end)
     coffee:SetPoint("BOTTOMRIGHT", -14, 9)
     local discord = LinkButton("|cff8c9effDiscord|r", "Questweaver Discord",
-        "Help, bug reports, trails and ideas. Shows the invite link to copy.",
+        "Help, bug reports and ideas. Shows the invite link to copy.",
         function() if QCB.Share then QCB.Share.ShowDiscord() end end)
     discord:SetPoint("RIGHT", coffee, "LEFT", -6, 0)
 end

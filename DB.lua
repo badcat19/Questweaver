@@ -110,6 +110,15 @@ local function SpawnsOrWaypoints(spawns, id)
     return out
 end
 
+-- The route an NPC walks in a zone, as QuestieDB has it: { {x, y}, ... }, or nil
+function DB.RouteOf(id, zone)
+    local f = lib and lib.Npc and lib.Npc.waypoints
+    local wps = f and id and f(id)
+    local paths = type(wps) == "table" and wps[zone]
+    local p = type(paths) == "table" and paths[1]
+    return type(p) == "table" and #p > 1 and p or nil
+end
+
 DB.Npc = Entity(lib and lib.Npc, {
     "name", "zoneID", "npcFlags", "friendlyToFaction", "spawns", "minLevel", "maxLevel", "subName", "rank",
 }, { spawns = SpawnsOrWaypoints, zoneID = zeroNil })
@@ -151,7 +160,7 @@ local function GivenBy(itemId, side)
 end
 
 DB.Item = Entity(lib and lib.Item, { "name", "npcDrops", "objectDrops", "itemDrops", "startQuest",
-    "questRewards", "class", "subClass", "itemLevel", "requiredLevel" }, {
+    "questRewards", "vendors", "class", "subClass", "itemLevel", "requiredLevel" }, {
     npcDrops = function(v, id) return emptyNil(v) and v or GivenBy(id, 1) or v end,
     objectDrops = function(v, id) return emptyNil(v) and v or GivenBy(id, 2) or v end,
 })

@@ -1028,7 +1028,6 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
                 autoTurnIn = false,      -- turn in journey quests automatically (opt-in)
                 autoFlight = false,      -- take the journey's flight automatically (opt-in)
                 arrowColor = "gold",     -- journey arrow color
-                journeyTrails = true,    -- learn the paths you walk (stays on your computer)
                 targetsNames = false,    -- names with the journey targets (else on hover)
                 journeyMapPin = false,   -- pin every journey step on the game map (opt-in)
             }
@@ -1445,7 +1444,7 @@ SlashCmdList.QUESTWEAVER = function(msg)
         QCB.Print("/qw zoneguide - RestedXP guide for all quests in the zone you're in")
         QCB.Print("/qw bags - which quest items in your bags you still need  |  /qw welcome - the welcome window")
         QCB.Print("/qw status - diagnostics to send when something doesn't work  |  /qw selftest - test everything, then /reload")
-        QCB.Print("/qw discord - the Questweaver Discord link (help, bugs, trails, ideas)  |  /qw coffee - say thanks")
+        QCB.Print("/qw discord - the Questweaver Discord link (help, bugs, ideas)  |  /qw coffee - say thanks")
     else
         if QCB.Toggle then QCB.Toggle() end
     end

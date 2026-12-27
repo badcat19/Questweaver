@@ -1,5 +1,28 @@
 Questweaver changelog
 
+5.15.1 - Quest items you buy, deliveries wait
+- Journey: quest items sold by a vendor get their own step, like "Buy Coarse Thread from Abigail
+  Shiel" for The Chill of Death, with the arrow and Targets on the vendor. Before, the journey only
+  showed the bats for the pelts and kept pointing at them for the thread.
+- When only a bought item is missing, the arrow goes to the nearest vendor that has it, even if you
+  skipped the step.
+- Fixed: a quest that only asks you to bring something to someone far away (Delivery to Silverpine
+  Forest) could pull you out of a zone with quests still open. It now waits until you go there anyway.
+- Fixed: after taking quests, the journey could leave the area and come back for them much later. What
+  you can do close by now comes first.
+- The journey now plans with real walking distances, round mountains and through passes, instead of
+  straight lines. In our play-throughs up to level 20 that's about 7% less walking per quest. Worked out from
+  the game's terrain in Shortest Path Forever by Cillian Berragan (GPL v3). Boats, zeppelins and a few new
+  areas still count as before.
+- Fixed: from Thunder Bluff the journey went to Stonetalon before the Barrens, as if you could walk
+  over the mountains.
+- Mobs that live all over a zone (plainstriders, raptors) no longer send you off on their own when another
+  quest in your log is close by: that one goes first, and you kill them on the way.
+- The arrow no longer follows paths learned from your walking: they repeated your wrong turns too. It
+  points straight at the NPC, and the "Learn the paths I walk" option is gone.
+- NPCs who walk a route (Gordo, Gann Stonespire, Morin Cloudstalker): the arrow leads to the nearest
+  point of the route and then along it until you meet them.
+
 5.15.0 - Chain rewards, weapon tips, a dark look
 - A whole chain you add stays on top of your journey until it's done, and the rest is planned from
   where it ends. "Do this next" on one of its quests puts the chain on top, "Do it later" lets it go.

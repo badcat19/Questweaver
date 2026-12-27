@@ -38,8 +38,6 @@ local OPTIONS = {
       onChange = function() if J() and J().ShowExtras then J().ShowExtras() end end },
     { key = "arrowColor", choice = true, label = "Arrow color",
       choices = function() return J() and J().ARROW_COLORS or {} end },
-    { key = "journeyTrails", label = "Learn the paths I walk (trails)",
-      tip = "While the journey is on, the way you walk to a step is remembered when it's clearly not a straight line (around a cliff, into a cave), and the arrow follows it next time. Stays on your computer; /qw share shows it if you want to send it to us." },
     { key = "journeyMapPin", label = "Also pin each step on the game's map",
       tip = "Off: the arrow (and TomTom, if you use it) shows the way, and clicking a step pins it. On: every new step is pinned on the map. A pin set by an addon can make the game block the map's pins if you open the map during a fight." },
     { key = "journeyTargets", label = "Active targets and quest items",

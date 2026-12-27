@@ -25,6 +25,7 @@ local ICON = {
     fly = Icon("Interface\\GossipFrame\\TaxiGossipIcon"),
     kill = Icon("Interface\\MINIMAP\\Minimap_skull_normal"),
     level = Icon("Interface\\GossipFrame\\TrainerGossipIcon"),
+    buy = Icon("Interface\\GossipFrame\\VendorGossipIcon"),
     dot = "  ",
 }
 
@@ -212,10 +213,89 @@ local function MobsNearby(names)
     return false
 end
 
+-- An NPC who walks a route (QuestieDB): nobody knows where on it they are, so the arrow leads to
+-- the nearest point of the route and then along it, and back from its end, until you meet them.
+local ROUTE_MIN = 40      -- yards: a shorter walk is as good as standing still
+local ROUTE_REACHED = 20  -- yards
+local ROUTE_LOST = 120    -- yards: this far from the point you were sent to: nearest point again
+local onRoute = {}        -- { id, zone, pts, i, dir }
+local function RouteAim(place)
+    if not (place and place.kind == "npc" and place.id and ns.DB.RouteOf) then return nil end
+    local C = QCB.Catchup
+    local r = onRoute
+    if r.id ~= place.id or r.zone ~= place.zone then
+        r = { id = place.id, zone = place.zone, pts = {} }
+        onRoute = r
+        local reach = 0
+        for _, c in ipairs(ns.DB.RouteOf(place.id, place.zone) or {}) do
+            local loc = { zone = place.zone, x = c[1], y = c[2], name = place.name }
+            loc.pos = C.WorldPos(loc)
+            if loc.pos then
+                table.insert(r.pts, loc)
+                reach = math.max(reach, C.Distance(r.pts[1].pos, loc.pos) or 0)
+            end
+        end
+        if reach < ROUTE_MIN then r.pts = {} end
+    end
+    local n = #r.pts
+    local here = n > 1 and C.PlayerWorldPos()
+    if not here then return nil end
+    local function away(i) return C.Distance(here, r.pts[i].pos) or 1e9 end
+    -- still on the way there, or off the route: the point nearest to you
+    if not r.i or not r.dir or away(r.i) > ROUTE_LOST then
+        r.i, r.dir = 1, nil
+        for i = 2, n do if away(i) < away(r.i) then r.i = i end end
+    end
+    if away(r.i) <= ROUTE_REACHED then
+        r.dir = r.dir or (r.i <= n / 2 and 1 or -1) -- the longer part first
+        for _ = 1, 2 * n do
+            if r.i + r.dir < 1 or r.i + r.dir > n then r.dir = -r.dir end
+            r.i = r.i + r.dir
+            if away(r.i) > ROUTE_REACHED then break end
+        end
+    end
+    return r.pts[r.i]
+end
+Journey.RouteAim = RouteAim
+
+-- the NPC is your target or has a nameplate up
+local function InSight(name)
+    if not name then return false end
+    local n = UnitExists("target") and UnitName("target")
+    if type(n) == "string" and not (issecretvalue and issecretvalue(n)) and n == name then return true end
+    return MobsNearby({ [name] = true }) == true
+end
+
+-- Everything else for the quest is done and only something from a vendor is missing (you skipped
+-- the "Buy" step, or used it up): the nearest vendor and the item names, or nil
+local function OnlyShopping(quest)
+    local ZG = QCB.ZoneGuide
+    local buy = quest and ZG and ZG.BuyItems and ZG.BuyItems(quest)
+    if not (buy and QCB.IsOnQuest(quest)) then return nil end
+    local objs = C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(quest)
+    local first, names = nil, {}
+    for _, o in ipairs(type(objs) == "table" and objs or {}) do
+        if not o.finished then
+            local t, item = o.text, nil
+            if type(t) ~= "string" or (issecretvalue and issecretvalue(t)) then return nil end
+            for _, it in ipairs(buy) do if t:find(it.name, 1, true) then item = it end end
+            if not item then return nil end
+            first = first or item
+            table.insert(names, item.name)
+        end
+    end
+    local v = first and ZG.VendorFor(first.id, QCB.Catchup.PlayerWorldPos())
+    if v then return v, names end
+    return nil
+end
+Journey.OnlyShopping = OnlyShopping
+
 local function TargetPlace(g)
     if not g then return nil end
     local s = g.steps[1]
     if not (s and s.kind == "objectives" and s.quest and QCB.ZoneGuide and QCB.ZoneGuide.SpotsFor) then return g.place end
+    local shop = OnlyShopping(s.quest)
+    if shop then return shop end
     local spots = QCB.ZoneGuide.SpotsFor(s.quest)
     if not spots then return g.place end
     local done = DoneTexts(s.quest)
@@ -294,6 +374,8 @@ local function ObjectiveLines(s, max)
             end
         end
         for _, l in ipairs(done) do table.insert(out, l) end
+        local shop, names = OnlyShopping(s.quest)
+        if shop then table.insert(out, 1, ICON.buy .. " Buy |cff7db8ff" .. table.concat(names, ", ") .. "|r from " .. GREEN .. shop.name .. "|r") end
     end
     if #out == 0 then
         local talk = s.quest and QCB.ZoneGuide.TalkTo(s.quest)
@@ -381,7 +463,7 @@ local function GroupLines(g, compact)
             table.insert(lines, ICON.kill .. " Kill |cffff7060" .. table.concat(s.mobs, ", ") .. "|r")
         end
         local left = Journey.ItemNames(s, true)
-        table.insert(lines, ICON.dot .. " Loot |cff7db8ff" .. (left ~= "" and left or Journey.ItemNames(s)) .. "|r"
+        table.insert(lines, (s.buy and ICON.buy or ICON.dot) .. (s.buy and " Buy" or " Loot") .. " |cff7db8ff" .. (left ~= "" and left or Journey.ItemNames(s)) .. "|r"
             .. ((s.mobs and #s.mobs > 0) and "" or Journey.CollectFrom(s)))
     elseif s.kind == "objectives" then
         -- an elite outside a dungeon (Emberstrife): say so where you look while playing
@@ -796,8 +878,6 @@ local function Build()
         acc = 0
         local g = self.card.group
         local place, camp, camps = TargetPlace(g)
-        -- learn the way you walk to single places (camps are searched, not walked to)
-        if QCB.Trails and Journey.IsActive() and not camps then QCB.Trails.Record(place) end
         -- the "Undo" line goes away by itself after a few seconds
         local recent = Journey.RecentSkip(10) ~= nil
         if recent ~= (self.recentShown or false) then Layout() end
@@ -1120,19 +1200,23 @@ local function BuildArrow()
             self.tex:Hide(); self.done:Hide(); self.dist:SetText(""); self.name:SetText("")
             return
         end
-        -- on a trail: aim at the trail point ahead (checked 4 times a second)
+        -- someone who walks a route: aim at the route (checked 4 times a second)
         self.wpAge = (self.wpAge or 1) + dt
         if self.wpAge > 0.25 or self.wpFor ~= place then
             self.wpAge, self.wpFor = 0, place
             self.wp, self.via = nil, nil
-            if QCB.Trails and not camps then self.wp, self.via = QCB.Trails.Waypoint(place) end
-            if not self.wp and not camps then self.wp, self.via = PocketWaypoint(place) end
+            self.route = nil
+            if not camps then self.wp, self.via = PocketWaypoint(place) end
+            if not self.wp and not camps then
+                self.route = RouteAim(place)
+                if self.route then self.wp, self.via = self.route, "walks around" end
+            end
         end
         -- several camps: "Lazy Peon - camp 2/4"; the arrow moves on by itself, no check mark
         local dn = place.dungeon and place.name ~= QCB.DungeonName(place.dungeon) and QCB.DungeonName(place.dungeon)
         self.name:SetText((place.name or "") .. (dn and ("  |cff9c8f76(" .. dn .. " entrance)|r") or "") .. (camps and ("  |cff9c8f76camp %d/%d|r"):format(camp, camps) or "")
             .. (self.wp and ("  |cff9c8f76(" .. self.via .. ")|r") or ""))
-        local _, d = Bearing(place)
+        local _, d = Bearing(self.route or place)
         local angle = Bearing(self.wp or place)
         -- "You're there" only at someone (or something) to talk to or click: for mobs and things
         -- to collect, the arrow keeps pointing
@@ -1141,8 +1225,10 @@ local function BuildArrow()
         local first = g and g.steps[1]
         local atNpc = first and (((first.kind == "accept" or first.kind == "turnin") and g.npc and not first.object
             and not first.fromItem) or first.kind == "fly" or first.kind == "train")
-        if angle and d and d < 12 and not camps and atNpc then
-            self.tex:Hide(); self.done:Show(); self.dist:SetText("You're there")
+        local there = d and d < 12
+        if self.route then there = InSight(place.name) end
+        if angle and there and not camps and atNpc then
+            self.tex:Hide(); self.done:Show(); self.dist:SetText(self.route and "Close by" or "You're there")
             return
         end
         self.done:Hide()
@@ -1227,13 +1313,16 @@ local function TargetList()
                 add(s.who, "friend", "Interface\\GossipFrame\\TaxiGossipIcon", true)
             end
             if s.kind == "collect" then
+                if s.buy and s.who then add(s.who, "friend", "Interface\\GossipFrame\\VendorGossipIcon", now) end
                 for _, m in ipairs(s.mobs or {}) do add(m, "enemy", nil, now) end
             elseif s.kind == "objectives" then
                 local talk = s.quest and QCB.ZoneGuide.TalkTo(s.quest) or {}
+                local shop = OnlyShopping(s.quest)
+                if shop then add(shop.name, "friend", "Interface\\GossipFrame\\VendorGossipIcon", now) end
                 for n, item in pairs(talk) do
                     if not Journey.IsObjectiveDone(s.quest, item) then add(n, "friend", "Interface\\GossipFrame\\GossipGossipIcon", now) end
                 end
-                for _, m in ipairs(s.mobs or {}) do
+                for _, m in ipairs(shop and {} or s.mobs or {}) do
                     if not talk[m] and not Journey.IsObjectiveDone(s.quest, m) then add(m, "enemy", nil, now) end
                 end
                 for _, u in ipairs(s.useItems or {}) do addItem(u.id, now) end

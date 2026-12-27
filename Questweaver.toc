@@ -12,8 +12,8 @@
 ## X-Wago-ID: 96EXovNg
 
 Data\Hidden.lua
-Data\Trails.lua
 Data\Pockets.lua
+Data\Roads.lua
 Data\Notes.lua
 DB.lua
 Core.lua
@@ -22,10 +22,10 @@ Diagram.lua
 UI.lua
 Guide.lua
 Catchup.lua
+Roads.lua
 ZoneGuide.lua
 Items.lua
 Rewards.lua
-Trails.lua
 Journey.lua
 JourneyUI.lua
 Share.lua

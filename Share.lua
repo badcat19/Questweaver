@@ -2,7 +2,7 @@
 -- Like reporting a closed road in a map app: the Report button on the journey tracker notes a
 -- problem with the step you're on (wrong step, NPC or object not there, quest not offered, path
 -- blocked or a long way round), right where it happens. /qw share shows everything you noted,
--- and the trails you walked, as plain text to paste in the Questweaver Discord. Nothing is ever
+-- as plain text to paste in the Questweaver Discord. Nothing is ever
 -- sent anywhere by Questweaver: you see exactly what you share. Only map positions, quest IDs
 -- and the kind of problem: no names, no character, no account.
 
@@ -48,7 +48,7 @@ function Share.ShowLink(text, url)
 end
 
 function Share.ShowDiscord()
-    Share.ShowLink("The Questweaver Discord: help, bug reports, trails and ideas.\nPress Ctrl+C to copy the link.", QCB.DISCORD)
+    Share.ShowLink("The Questweaver Discord: help, bug reports and ideas.\nPress Ctrl+C to copy the link.", QCB.DISCORD)
 end
 
 -- Questweaver is free and stays free; this is only a way to say thanks
@@ -164,16 +164,13 @@ end
 function Share.Text()
     local lines = {
         ("# Questweaver share, version %s, %s"):format(Version(), date("%Y-%m-%d")),
-        "# Paste this in the Questweaver Discord: #trails for trails, #wrong-steps for reports.",
+        "# Paste this in the Questweaver Discord, in #wrong-steps.",
         "# It only holds map positions, quest IDs and the kind of problem. No names, no character, no account.",
     }
     for _, r in ipairs(QuestweaverDB.reports or {}) do
         table.insert(lines, ("REPORT %s q=%s step=%s map=%s at=%s,%s lvl=%s v=%s%s"):format(r.kind, tostring(r.quest or "-"),
             tostring(r.step or "-"), tostring(r.map or "-"), tostring(r.x or "-"), tostring(r.y or "-"), tostring(r.lvl),
             tostring(r.v), r.px and (" target=%s:%.1f,%.1f"):format(tostring(r.pzone), r.px, r.py) or ""))
-    end
-    if QCB.Trails then
-        for _, l in ipairs(QCB.Trails.ShareLines()) do table.insert(lines, l) end
     end
     return table.concat(lines, "\n")
 end
@@ -205,7 +202,7 @@ local function BuildWindow()
     help:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -6)
     help:SetPoint("RIGHT", f, "RIGHT", -14, 0)
     help:SetJustifyH("LEFT")
-    help:SetText("Your reports and the trails you walked, as text. Click in the box, press Ctrl+A then Ctrl+C, and " ..
+    help:SetText("Your reports, as text. Click in the box, press Ctrl+A then Ctrl+C, and " ..
         "paste it in the Questweaver Discord. Nothing is sent by Questweaver itself.")
     f.counts = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     f.counts:SetPoint("TOPLEFT", help, "BOTTOMLEFT", 0, -4)
@@ -245,7 +242,7 @@ local function BuildWindow()
     clear:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_TOP")
         GameTooltip:AddLine("Clear my reports", 1, 0.82, 0)
-        GameTooltip:AddLine("After you've shared them. Your trails stay: your arrow keeps using them.", 1, 1, 1, true)
+        GameTooltip:AddLine("After you've shared them.", 1, 1, 1, true)
         GameTooltip:Show()
     end)
     clear:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -262,8 +259,7 @@ function Share.Show()
     win.text = Share.Text()
     win.eb:SetText(win.text)
     local reports = #(QuestweaverDB.reports or {})
-    local mine = QCB.Trails and QCB.Trails.Count() or 0
-    win.counts:SetText(("%d report%s, %d trail%s"):format(reports, reports == 1 and "" or "s", mine, mine == 1 and "" or "s"))
+    win.counts:SetText(("%d report%s"):format(reports, reports == 1 and "" or "s"))
     win:Show()
     win.eb:SetFocus()
     win.eb:HighlightText()
