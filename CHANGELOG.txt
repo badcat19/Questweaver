@@ -10,6 +10,12 @@ Questweaver changelog
   Forest) could pull you out of a zone with quests still open. It now waits until you go there anyway.
 - Fixed: after taking quests, the journey could leave the area and come back for them much later. What
   you can do close by now comes first.
+- Fixed: the journey walked away from an NPC who had more for you, and sent you back for it later. After a
+  hand-in or a new level, what the same NPC (or one a few steps away) has for you now comes first. In our
+  play-throughs up to level 11 that's 1 trip back instead of 70.
+- Handing in several quests in a town is now planned as one stop: the fewest visits, then the shortest way
+  round. Quests you finished early used to be added one by one, and in Ratchet that went back and forth.
+  With the change above: about 8% less walking up to level 11.
 - The journey now plans with real walking distances, round mountains and through passes, instead of
   straight lines. In our play-throughs up to level 20 that's about 7% less walking per quest. Worked out from
   the game's terrain in Shortest Path Forever by Cillian Berragan (GPL v3). Boats, zeppelins and a few new
@@ -18,6 +24,14 @@ Questweaver changelog
   over the mountains.
 - Mobs that live all over a zone (plainstriders, raptors) no longer send you off on their own when another
   quest in your log is close by: that one goes first, and you kill them on the way.
+- Fixed: quest items many kinds of mobs drop are now looked for in the quest's own zone first. Wild Eyes
+  sent Horde from Silverpine to Westfall for murloc eyes, Recipe of the Kaldorei sent night elves to
+  Loch Modan for spider legs, and Crocolisk Hunting named crocolisks that don't live in Loch Modan.
+- Every quest item now has the mobs that drop it named, in the tracker and in Targets. The Guns of
+  Northwatch only named the three to kill, not the Theramore Marines and Preservers with the medals.
+- Mobs you need for a later step that live right where you are: the tracker says "Kill here too" with
+  their name, and they're in Targets. At the Stolen Silver nothing named the raptors around it that
+  have the Intact Raptor Horns.
 - The arrow no longer follows paths learned from your walking: they repeated your wrong turns too. It
   points straight at the NPC, and the "Learn the paths I walk" option is gone.
 - NPCs who walk a route (Gordo, Gann Stonespire, Morin Cloudstalker): the arrow leads to the nearest

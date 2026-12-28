@@ -359,6 +359,15 @@ local function Q(id)
     return GOLD .. QCB.QuestName(id) .. "|r"
 end
 
+-- " (Theramore Marine, Theramore Preserver)" after an item in a line of your quest log
+local function DroppedBy(quest, text)
+    if issecretvalue and issecretvalue(text) then return "" end
+    for _, src in ipairs(QCB.ZoneGuide.ItemSources(quest)) do
+        if text:find(src.item, 1, true) then return GREY .. " (" .. table.concat(src.mobs, ", ") .. ")|r" end
+    end
+    return ""
+end
+
 -- Objective lines straight from your quest log ("0/10 Mottled Boar slain"), or what the data
 -- says when the quest isn't in your log yet
 local function ObjectiveLines(s, max)
@@ -370,7 +379,10 @@ local function ObjectiveLines(s, max)
         for _, o in ipairs(type(objs) == "table" and objs or {}) do
             if o.text and o.text ~= "" then
                 if o.finished then table.insert(done, ICON.kill .. " " .. GREEN .. o.text .. "|r")
-                else table.insert(out, ICON.kill .. " " .. o.text) end
+                else
+                    -- an item: who drops it ("3/10 Theramore Medal" says nothing about the marines)
+                    table.insert(out, ICON.kill .. " " .. o.text .. DroppedBy(s.quest, o.text))
+                end
             end
         end
         for _, l in ipairs(done) do table.insert(out, l) end
@@ -510,7 +522,8 @@ end
 -- Mobs that live all over the zone (raptors, zhevras in the Barrens) for a later step: you kill
 -- them while you walk to the current one, so the current step says what's still missing
 local ALONG_MAX = 3
-local function AlongLines(g)
+-- the quests they're for
+local function AlongQuests(g)
     local out, seen = {}, {}
     local plan, cur = Journey.plan, Journey.Current()
     local roamFor = QCB.ZoneGuide and QCB.ZoneGuide.RoamFor
@@ -522,9 +535,62 @@ local function AlongLines(g)
         if s.kind == "objectives" and s.quest and not s.done and not s.skipped and not s.waiting and not s.dungeon
             and not seen[s.quest] and s.zone == zone and QCB.IsOnQuest(s.quest) and roamFor(s.quest) then
             seen[s.quest] = true
-            for _, o in ipairs(C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(s.quest) or {}) do
-                if o.text and o.text ~= "" and not o.finished and #out < ALONG_MAX then
-                    table.insert(out, ICON.kill .. GREY .. " While you walk: |r" .. o.text)
+            table.insert(out, s.quest)
+        end
+    end
+    return out
+end
+
+-- Those you still need that live right where you are or where the step is: the raptors around the
+-- Stolen Silver, for Raptor Horns. { name, ... }, 2 at most. Only while the step is out there too: no
+-- bats in Targets while you buy thread in Brill. With `text`, a line of your quest log: only the mobs for
+-- that line (Chen's Empty Keg: Stormsnouts have the horns, not the lion tusks).
+local HERE_TOO = 200 -- yards
+local function AlongHere(quest, g, text)
+    local now = g.steps[1]
+    if not (now.kind == "objectives" or (now.kind == "collect" and not now.buy)) then return {} end
+    local C, r = QCB.Catchup, QCB.ZoneGuide.RoamFor(quest)
+    local at = { C.PlayerWorldPos(), (C.WorldPos(now.place)) }
+    local count, names = {}, {}
+    for _, p in ipairs(r and r.points or {}) do
+        if p.kind == "npc" and p.name and p.pos and not (p.need and Journey.IsObjectiveDone(quest, p.need))
+            and (not text or text:find(p.need or p.name, 1, true)) then
+            for k = 1, 2 do
+                if at[k] and (C.Distance(at[k], p.pos) or 1e9) < HERE_TOO then
+                    if not count[p.name] then count[p.name] = 0; table.insert(names, p.name) end
+                    count[p.name] = count[p.name] + 1
+                    break
+                end
+            end
+        end
+    end
+    table.sort(names, function(a, b) if count[a] ~= count[b] then return count[a] > count[b] end return a < b end)
+    return { names[1], names[2] }
+end
+
+-- What's still missing for a quest, each with its mobs around here: { { text, mobs }, ... }
+local function AlongNeeds(quest, g)
+    local out, all = {}, C_QuestLog.GetQuestObjectives and C_QuestLog.GetQuestObjectives(quest) or {}
+    for _, o in ipairs(all) do
+        if o.text and o.text ~= "" and not o.finished then
+            local plain = #all > 1 and not (issecretvalue and issecretvalue(o.text))
+            local mobs = (plain or #all == 1) and AlongHere(quest, g, plain and o.text or nil) or {}
+            table.insert(out, { text = o.text, mobs = mobs })
+        end
+    end
+    return out
+end
+
+local function AlongLines(g)
+    local out = {}
+    for _, quest in ipairs(AlongQuests(g)) do
+        for _, o in ipairs(AlongNeeds(quest, g)) do
+            local here = o.mobs
+            if #out < ALONG_MAX then
+                if #here > 0 then
+                    table.insert(out, ICON.kill .. " Kill here too: |cffff7060" .. table.concat(here, ", ") .. "|r " .. GREY .. "(|r" .. o.text .. GREY .. ")|r")
+                else
+                    table.insert(out, ICON.kill .. GREY .. " While you walk: |r" .. o.text .. DroppedBy(quest, o.text))
                 end
             end
         end
@@ -1281,6 +1347,22 @@ local function QuestUseItem(questId)
     return id
 end
 
+-- A mob you only need for items you have enough of already
+local function OnlyForDone(quest, mob)
+    local forItem = false
+    for _, src in ipairs(QCB.ZoneGuide.ItemSources(quest)) do
+        if src.from[mob] then
+            forItem = true
+            if not Journey.IsObjectiveDone(quest, src.item) then return false end
+        end
+    end
+    if not forItem then return false end
+    local obj = QCB.get(ns.DB.Quest, "objectives", quest) or {}
+    for _, c in ipairs(obj[1] or {}) do if ns.DB.Npc.name(c[1]) == mob then return false end end
+    for _, kc in ipairs(obj[5] or {}) do for _, n in ipairs(kc[1] or {}) do if ns.DB.Npc.name(n) == mob then return false end end end
+    return true
+end
+
 -- { name, kind = "friend"|"enemy", icon, now = current step? }, { { id, now } }
 local function TargetList()
     local list, seen, items, seenItem = {}, {}, {}, {}
@@ -1322,8 +1404,8 @@ local function TargetList()
                 for n, item in pairs(talk) do
                     if not Journey.IsObjectiveDone(s.quest, item) then add(n, "friend", "Interface\\GossipFrame\\GossipGossipIcon", now) end
                 end
-                for _, m in ipairs(shop and {} or s.mobs or {}) do
-                    if not talk[m] and not Journey.IsObjectiveDone(s.quest, m) then add(m, "enemy", nil, now) end
+                for _, m in ipairs(shop and {} or QCB.ZoneGuide.WithSources(s.quest, s.mobs)) do
+                    if not talk[m] and not Journey.IsObjectiveDone(s.quest, m) and not OnlyForDone(s.quest, m) then add(m, "enemy", nil, now) end
                 end
                 for _, u in ipairs(s.useItems or {}) do addItem(u.id, now) end
             elseif s.kind == "turnin" then
@@ -1331,6 +1413,13 @@ local function TargetList()
             elseif s.kind == "accept" and s.fromItem then
                 for _, m in ipairs(s.mobs or {}) do add(m, "enemy", nil, now) end
             end
+        end
+    end
+    -- and the mobs around here for a later step
+    local g = Groups()[1]
+    for _, quest in ipairs(g and AlongQuests(g) or {}) do
+        for _, o in ipairs(AlongNeeds(quest, g)) do
+            for _, m in ipairs(o.mobs) do add(m, "enemy", nil, true) end
         end
     end
     return list, items

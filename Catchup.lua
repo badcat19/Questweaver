@@ -81,8 +81,7 @@ local function ObjectiveInfo(qid, preferZone)
     for _, c in ipairs(obj[1] or {}) do addMob(c[1]) end
     for _, kc in ipairs(obj[5] or {}) do for _, n in ipairs(kc[1] or {}) do addMob(n) end end
     for _, it in ipairs(obj[3] or {}) do
-        for i, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do
-            if i > 3 then break end
+        for _, n in ipairs(ns.DB.DropsNear(it[1], preferZone, 3)) do
             addMob(n)
         end
         if not loc then
@@ -120,6 +119,7 @@ local function ObjectiveInfo(qid, preferZone)
 
     local text = get(lib.Quest, "objectivesText", qid)
     text = type(text) == "table" and text[1] or nil
+    if QCB.ZoneGuide and QCB.ZoneGuide.WithSources then mobs = QCB.ZoneGuide.WithSources(qid, mobs) end
     return loc, mobs, count, useItems, text
 end
 

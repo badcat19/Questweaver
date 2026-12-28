@@ -1524,6 +1524,190 @@ local function RideAlong(plan, current)
     return true
 end
 
+-- At an NPC (or a few steps from one) with something planned for later that you can do now: do it now, not
+-- on another trip. A hand-in or a new level opens quests the route had further on (Gar'Thok in Razor
+-- Hill: back three times).
+local AT_NPC = 30 -- yards (60 and 100: a little less walking, but it reshuffled the next steps)
+local LOG_ROOM = 18 -- quests in your log; with more, those far ahead stay where they are
+local SOON = 12 -- steps
+local function AskHere(plan, current)
+    local C, steps = QCB.Catchup, plan.steps
+    if not current then return false end
+    if steps[current].asked or steps[current].top then return false end -- (you put that one next yourself)
+    -- (where you really are: you may have done steps in another order than the route)
+    local me, at, prev = C.PlayerWorldPos(), nil, nil
+    local best = AT_NPC
+    for _, s in ipairs(me and steps or {}) do
+        if s.done and s.who and s.place and (s.kind == "accept" or s.kind == "turnin") then
+            local p = C.WorldPos(s.place)
+            local d = p and C.Distance(me, p) or 1e9
+            if d < best then best, at, prev = d, p, s end
+        end
+    end
+    if not at then return false end
+    local level, room, found = UnitLevel("player"), #LogQuests() < LOG_ROOM, {}
+    local mine = {} -- quests with a step of their own before it (something to loot first)
+    local open = 0 -- how many open steps ahead
+    for i = current, #steps do
+        local s = steps[i]
+        if not s.done and not s.waiting then open = open + 1 end
+        if s.quest and not s.done then
+            local p = (s.kind == "accept" or s.kind == "turnin") and not mine[s.quest] and not s.waiting and not s.skipped
+                and not s.dungeon and not s.fromItem and s.who and s.place and C.WorldPos(s.place)
+            local ok = false
+            if p and (C.Distance(at, p) or 1e9) <= AT_NPC then
+                if s.kind == "turnin" then ok = Ready(s.quest)
+                else
+                    local q = QCB.quests[s.quest]
+                    ok = (room or i - current < SOON) and q and (q.req or 0) <= level and QCB.Status(s.quest) == ST.AVAILABLE
+                        and ns.DB.CanTake(s.quest) ~= false
+                end
+            end
+            if ok then
+                table.insert(found, { s = s, i = i, open = open, d = s.who == prev.who and 0 or C.Distance(at, p) })
+            else
+                mine[s.quest] = true
+            end
+        end
+    end
+    -- all of it comes next anyway: the steps you see stay as they are (TidyStop looks at the way round)
+    if #found == 0 or found[#found].open == #found then return false end
+    -- the NPC you're at first, then the nearest one, whole, before the next
+    table.sort(found, function(a, b) if a.d ~= b.d then return a.d < b.d end return a.i < b.i end)
+    local changed = false
+    for k, f in ipairs(found) do
+        local to = current + k - 1
+        if steps[to] ~= f.s then
+            for i = to + 1, #steps do if steps[i] == f.s then table.remove(steps, i); break end end
+            table.insert(steps, to, f.s)
+            changed = true
+            if f.open > #found then
+                Diary("while here", ("%s: %s now, not on another trip"):format(QCB.QuestName(f.s.quest), f.s.kind == "accept" and "picked up" or "handed in"))
+            end
+        end
+    end
+    return changed
+end
+
+-- A stop in a town: the hand-ins and pickups at NPCs close together that come next. Quests finished early
+-- are put in one by one, so together they can zigzag (Ratchet, 2026-12-28: Wrenix, Mebok, Gazlowe,
+-- Dizzywig, Gazlowe, 541 yards where 450 do). The fewest visits, then the shortest walk from where you
+-- come from to where you go next.
+local STOP_NEAR = 150 -- yards from one NPC to the next
+local STOP_SAVES = 30 -- yards: less isn't worth changing the steps you see
+local function TidyStop(plan, current)
+    local C, steps = QCB.Catchup, plan.steps
+    if not current then return false end
+    local acts, npcs, slots, last = {}, {}, {}, nil
+    local next_
+    for i = current, #steps do
+        local s = steps[i]
+        if not s.done and not s.waiting then
+            local p = (s.kind == "accept" or s.kind == "turnin") and s.quest and s.who and s.place and not s.asked and not s.top
+                and not s.skipped and not s.dungeon and not s.fromItem and C.WorldPos(s.place)
+            if not p or (last and (C.Distance(last, p) or 1e9) > STOP_NEAR) or #acts >= 20 then next_ = i; break end
+            last = p
+            table.insert(acts, { s = s, pos = p, who = s.who, need = {} })
+            table.insert(slots, i)
+        end
+    end
+    if #acts < 2 then return false end
+    local at = {}
+    for i, a in ipairs(acts) do
+        at[a.s.kind .. a.s.quest] = i
+        if not npcs[a.who] then npcs[a.who] = true; table.insert(npcs, a) end
+    end
+    if #npcs < 3 or #npcs > 8 then return false end -- (two: nothing to choose)
+    for _, a in ipairs(acts) do
+        if a.s.kind == "turnin" then
+            table.insert(a.need, at["accept" .. a.s.quest])
+        else
+            local q = QCB.quests[a.s.quest] or {}
+            for _, x in ipairs(q.preGroup or {}) do table.insert(a.need, at["turnin" .. x]) end
+            local open, first = not q.preSingle or #q.preSingle == 0, nil
+            for _, x in ipairs(q.preSingle or {}) do
+                if QCB.IsCompleted(x) then open = true end
+                first = first or at["turnin" .. x]
+            end
+            if not open then table.insert(a.need, first) end
+        end
+    end
+    local from = C.PlayerWorldPos()
+    local goal = next_ and steps[next_].place and C.WorldPos(steps[next_].place)
+    local function dist(a, b)
+        local d = a and b and C.Distance(a, b)
+        return d and d < 1e5 and d or 0
+    end
+    -- every state: what's done (a string of 0 and 1) and where you are; one more visit per round
+    local n = #acts
+    local function visit(done, who)
+        local new, order = {}, {}
+        for i = 1, n do new[i] = done[i] end
+        local more = true
+        while more do
+            more = false
+            for i, a in ipairs(acts) do
+                if a.who == who and not new[i] then
+                    local ok = true
+                    for _, k in pairs(a.need) do if not new[k] then ok = false end end
+                    if ok then new[i] = true; table.insert(order, i); more = true end
+                end
+            end
+        end
+        return new, order
+    end
+    local function key(done, who)
+        local t = {}
+        for i = 1, n do t[i] = done[i] and "1" or "0" end
+        return table.concat(t) .. who
+    end
+    -- what the steps do now
+    local visits, yards, prev, who = 0, 0, from, nil
+    for _, a in ipairs(acts) do
+        yards = yards + dist(prev, a.pos)
+        prev = a.pos
+        if a.who ~= who then visits = visits + 1; who = a.who end
+    end
+    yards = yards + dist(prev, goal)
+    local layer, best = { { done = {}, count = 0, yards = 0, pos = from } }, nil
+    for round = 1, visits do
+        local nextLayer, index = {}, {}
+        for _, st in ipairs(layer) do
+            for _, npc in ipairs(npcs) do
+                if npc.who ~= st.who then
+                    local done, order = visit(st.done, npc.who)
+                    if #order > 0 then
+                        local e = { done = done, count = st.count + #order, who = npc.who, pos = npc.pos, order = order, from = st,
+                            yards = st.yards + dist(st.pos, npc.pos) }
+                        local k = key(done, npc.who)
+                        local old = index[k]
+                        if not old then table.insert(nextLayer, e); index[k] = #nextLayer
+                        elseif nextLayer[old].yards > e.yards then nextLayer[old] = e end
+                    end
+                end
+            end
+        end
+        for _, e in ipairs(nextLayer) do
+            if e.count == n then
+                local y = e.yards + dist(e.pos, goal)
+                if not best or y < best.total then best = e; best.total = y; best.visits = round end
+            end
+        end
+        if best then break end
+        layer = nextLayer
+    end
+    if not best then return false end
+    if not (best.visits < visits or yards - best.total >= STOP_SAVES) then return false end
+    local order, e = {}, best
+    while e and e.order do
+        for k = #e.order, 1, -1 do table.insert(order, 1, acts[e.order[k]].s) end
+        e = e.from
+    end
+    for i, s in ipairs(order) do steps[slots[i]] = s end
+    Diary("town order", ("%d NPCs, %d visits, %d yards less"):format(#npcs, best.visits, math.floor(yards - best.total)))
+    return true
+end
+
 -- Quests whose accept needs a higher level than you have: they wait (with their objectives and
 -- turn-in) instead of showing as your step
 local function LevelGated(plan)
@@ -1739,6 +1923,8 @@ function Journey.Update(quiet)
     end
     Walkthrough()
     if RideAlong(plan, current) then Walkthrough() end
+    if AskHere(plan, current) then Walkthrough() end
+    if TidyStop(plan, current) then Walkthrough() end
     -- about to leave a valley, cave or camp while a quest there just opened up (the one you
     -- handed in unlocked it): pick it up before you go
     -- The same for a quest in your log with something left to do there (one you picked up yourself

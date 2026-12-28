@@ -432,6 +432,66 @@ local function EndInfo(qid, zoneId, anywhere)
     return nil, "the data doesn't say where to turn it in"
 end
 
+-- Which mobs to name for each item a quest wants: { { item = name, mobs = { up to 2 }, from = { [mob] = true } } }.
+-- Not the ones you kill for the quest anyway (The Guns of Northwatch: the captain has one Theramore
+-- Medal, the marines have the other nine), unless nobody else drops it. Not NPCs of
+-- your faction, nor items friendly people give you (TalkTo); plainstriders are "friendly" to both sides
+-- in the data and still what you hunt.
+local SOURCES = 2
+local sourceCache = {}
+function ZoneGuide.ItemSources(qid)
+    if sourceCache[qid] then return sourceCache[qid] end
+    local lib, out = Lib(), {}
+    local obj = get(lib.Quest, "objectives", qid) or {}
+    local q = QCB.quests and QCB.quests[qid]
+    local zone = q and q.zone and QCB.ParentZone(q.zone)
+    local side = (UnitFactionGroup("player") or ""):sub(1, 1)
+    local kill = {}
+    for _, c in ipairs(obj[1] or {}) do kill[c[1]] = true end
+    for _, kc in ipairs(obj[5] or {}) do for _, n in ipairs(kc[1] or {}) do kill[n] = true end end
+    for _, it in ipairs(obj[3] or {}) do
+        local here, strong, away, killed, from = {}, {}, {}, {}, {}
+        local function friendly(n)
+            local f = get(lib.Npc, "friendlyToFaction", n)
+            return side ~= "" and type(f) == "string" and f:find(side, 1, true) ~= nil, f
+        end
+        local given = true
+        for _, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do if not friendly(n) then given = false; break end end
+        for _, n in ipairs(given and {} or ns.DB.DropsNear(it[1], zone, 8)) do
+            local name = get(lib.Npc, "name", n)
+            local mine, f = friendly(n)
+            if name and not from[name] and not (mine and f ~= "AH") then
+                from[name] = true
+                local near = (get(lib.Npc, "rank", n) or 0) > 0 and strong or here -- (rares and elites: last)
+                table.insert(kill[n] and killed or (ns.DB.LivesIn(n, zone) and near or away), name)
+            end
+        end
+        for _, name in ipairs(strong) do table.insert(here, name) end
+        local list = #here > 0 and here or #away > 0 and away or killed
+        local mobs = {}
+        for i = 1, math.min(SOURCES, #list) do mobs[i] = list[i] end
+        local item = get(lib.Item, "name", it[1])
+        if item and #mobs > 0 then table.insert(out, { item = item, mobs = mobs, from = from, only = list == killed }) end
+    end
+    sourceCache[qid] = out
+    return out
+end
+
+-- The mobs of a step, and for each item none of them stands for, the ones that drop it
+function ZoneGuide.WithSources(qid, mobs)
+    local lib, out, has, kill = Lib(), {}, {}, {}
+    for _, c in ipairs((get(lib.Quest, "objectives", qid) or {})[1] or {}) do kill[get(lib.Npc, "name", c[1]) or ""] = true end
+    for _, m in ipairs(mobs or {}) do has[m] = true; table.insert(out, m) end
+    for _, src in ipairs(ZoneGuide.ItemSources(qid)) do
+        local named = false
+        for m in pairs(has) do if src.from[m] and (src.only or not kill[m]) then named = true end end
+        if not named then
+            for _, m in ipairs(src.mobs) do if not has[m] then has[m] = true; table.insert(out, m) end end
+        end
+    end
+    return out
+end
+
 -- Objectives: count, the place in the middle of them, what to kill / loot / use
 local function ObjectiveInfo(qid, zoneId, anywhere)
     local lib = Lib()
@@ -457,8 +517,7 @@ local function ObjectiveInfo(qid, zoneId, anywhere)
     for _, o in ipairs(obj[2] or {}) do addObj(o[1]) end
     for _, it in ipairs(obj[3] or {}) do
         local itemName = get(lib.Item, "name", it[1])
-        for i, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do
-            if i > 8 then break end
+        for _, n in ipairs(ns.DB.DropsNear(it[1], zoneId, 8)) do
             addMob(n, itemName)
         end
         for i, o in ipairs(get(lib.Item, "objectDrops", it[1]) or {}) do
@@ -548,7 +607,7 @@ local function ObjectiveInfo(qid, zoneId, anywhere)
 
     local text = get(lib.Quest, "objectivesText", qid)
     text = type(text) == "table" and text[1] or nil
-    return { loc = Medoid(pts), points = pts, count = count, mobs = mobs, things = things, useItems = useItems,
+    return { loc = Medoid(pts), points = pts, count = count, mobs = ZoneGuide.WithSources(qid, mobs), things = things, useItems = useItems,
              text = text, outside = outside, split = split, trigger = type(trigger) == "table" and trigger[1] or nil,
              insideOf = insideOf, nOutside = nOutside }
 end
@@ -600,8 +659,8 @@ local function GetFirst(qid, objLoc)
             and not (QCB.IsOnQuest(qid) and HasItem(item, PREP_COUNT[item])) then
             skip[item] = true
             local npcs, objs, same = {}, {}, false
-            for i, n in ipairs(get(lib.Item, "npcDrops", item) or {}) do
-                if i <= 8 then table.insert(npcs, n) end
+            for _, n in ipairs(ns.DB.DropsNear(item, zone, 8)) do table.insert(npcs, n) end
+            for _, n in ipairs(get(lib.Item, "npcDrops", item) or {}) do
                 if target["npc" .. n] then same = true end
             end
             for i, o in ipairs(get(lib.Item, "objectDrops", item) or {}) do
@@ -2393,8 +2452,7 @@ local function AddMissingItems(qid, points)
         if name and not have[name] then
             have[name] = true
             local npcs, objs, levels, easiest = {}, {}, {}, nil
-            for i, n in ipairs(get(lib.Item, "npcDrops", it[1]) or {}) do
-                if i > 8 then break end
+            for _, n in ipairs(ns.DB.DropsNear(it[1], points[1].zone, 8)) do
                 table.insert(npcs, { id = n, need = name })
                 local lv = get(lib.Npc, "minLevel", n)
                 if type(lv) == "number" and lv > 0 then

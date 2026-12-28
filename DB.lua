@@ -223,6 +223,40 @@ function DB.ParentZone(areaId)
     return areaId
 end
 
+-- Who drops an item, `limit` at most, those in the quest's own zone first (rare ones and elites
+-- after the others): 36 kinds of mobs drop murloc eyes, and the first 8 in the list live in
+-- Westfall and the Wetlands, not in Silverpine. As listed: dungeon quests, and things hundreds
+-- of kinds of mobs drop (potions), where the zone says nothing.
+local WORLD_DROP = 300
+function DB.LivesIn(npc, zone)
+    local spawns = zone and DB.Npc.spawns(npc)
+    for z in pairs(type(spawns) == "table" and spawns or {}) do
+        if DB.ParentZone(z) == zone then return true end
+    end
+    return false
+end
+local dropsNear = {}
+function DB.DropsNear(itemId, zone, limit)
+    local drops = DB.Item.npcDrops and DB.Item.npcDrops(itemId)
+    if type(drops) ~= "table" then return {} end
+    if #drops <= limit then return drops end
+    zone = zone and #drops <= WORLD_DROP and not DB.IsDungeon(zone) and DB.ParentZone(zone) or nil
+    local key = itemId .. ":" .. (zone or 0) .. ":" .. limit
+    if dropsNear[key] then return dropsNear[key] end
+    local out, rare, rest = {}, {}, {}
+    for _, n in ipairs(drops) do
+        local list = rest
+        if zone and DB.LivesIn(n, zone) then list = (DB.Npc.rank(n) or 0) > 0 and rare or out end
+        table.insert(list, n)
+    end
+    for _, more in ipairs({ rare, rest }) do
+        for _, n in ipairs(more) do table.insert(out, n) end
+    end
+    for i = #out, limit + 1, -1 do out[i] = nil end
+    dropsNear[key] = out
+    return out
+end
+
 function DB.UiMapForArea(areaId)
     local m = areaId and areaToUiMap[areaId]
     if type(m) == "number" and m > 0 then return m end
