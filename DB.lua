@@ -119,6 +119,13 @@ function DB.RouteOf(id, zone)
     return type(p) == "table" and #p > 1 and p or nil
 end
 
+-- Every path it walks: { [zone] = { path, ... } }
+function DB.PathsOf(id)
+    local f = lib and lib.Npc and lib.Npc.waypoints
+    local w = f and id and f(id)
+    return type(w) == "table" and w or {}
+end
+
 DB.Npc = Entity(lib and lib.Npc, {
     "name", "zoneID", "npcFlags", "friendlyToFaction", "spawns", "minLevel", "maxLevel", "subName", "rank",
 }, { spawns = SpawnsOrWaypoints, zoneID = zeroNil })

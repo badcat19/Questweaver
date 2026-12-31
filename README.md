@@ -76,7 +76,7 @@ Click **Report** on the journey tracker where it happens, type `/qw share` and p
 
 ## Good to know
 
-- **The journey and guides are planned by the addon, not hand-written.** The journey was tested by levelling 18 race and class combinations from 1 to 60 in a simulation with QuestieDB's data. Nobody has played it by hand from level 22 on yet, so please report odd steps.
+- **The journey and guides are planned by the addon, not hand-written.** The journey was tested by levelling 18 race and class combinations from 1 to 60 in a simulation with QuestieDB's data. Nobody has played it by hand from level 25 on yet, so please report odd steps.
 - **The quest data is QuestieDB's**, read through its public API, so the Questie team's fixes reach you without a Questweaver update. Where Forever changed a quest and QuestieDB doesn't know yet, Questweaver learns from what quest givers actually offer.
 - **RestedXP:** the RestedXP features read RestedXP's internal guide data, which isn't an official interface, so a RestedXP update can break them until Questweaver is updated. Questweaver never copies, changes or shares RestedXP's guides.
 - Questweaver never deletes items. "Safe to delete" only means no quest in our data needs it.

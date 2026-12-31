@@ -290,6 +290,24 @@ local function OnlyShopping(quest)
 end
 Journey.OnlyShopping = OnlyShopping
 
+-- What an NPC wants for a quest item, while you don't have it (nil: nothing, or it's in your bags)
+local function TradeMissing(quest, npcName)
+    local want = QCB.ZoneGuide.TradeFor(quest, npcName)
+    local count = (C_Item and C_Item.GetItemCount) or GetItemCount
+    if want and count and (count(want.id) or 0) == 0 then return want end
+    return nil
+end
+
+-- What to buy before a quest can start, for the tracker's card
+local function BuyLines(plan)
+    local out = {}
+    for _, b in ipairs(plan and plan.buyFirst or {}) do
+        table.insert(out, "|cffffd100Buy at the Auction House:|r |cff7db8ff" .. b.name .. "|r " .. GREY .. "(for "
+            .. QCB.QuestName(b.quest) .. ", it waits until you have it)|r")
+    end
+    return out
+end
+
 local function TargetPlace(g)
     if not g then return nil end
     local s = g.steps[1]
@@ -308,6 +326,17 @@ local function TargetPlace(g)
         if left then table.insert(open, i); isOpen[i] = true end
     end
     if #open == 0 then return g.place end
+    -- someone who trades for an item you don't have: the other spots first
+    if talk and #open > 1 then
+        local rest = {}
+        for _, i in ipairs(open) do
+            if not (talk[spots[i].name] and TradeMissing(s.quest, spots[i].name)) then table.insert(rest, i) end
+        end
+        if #rest > 0 and #rest < #open then
+            open, isOpen = rest, {}
+            for _, i in ipairs(open) do isOpen[i] = true end
+        end
+    end
     local C = QCB.Catchup
     local here = C.PlayerWorldPos()
     local function nearest(fromPos, skip)
@@ -368,6 +397,16 @@ local function DroppedBy(quest, text)
     return ""
 end
 
+-- Who hands you the item in a line of your quest log, when it isn't a drop (Warsong Saw Blades: the owner was
+-- sent to Pixel and nothing said why, 2026-12-30)
+local function GivenBy(quest, text)
+    if issecretvalue and issecretvalue(text) then return nil end
+    for name, item in pairs(QCB.ZoneGuide.TalkTo(quest) or {}) do
+        if text:find(item, 1, true) then return name end
+    end
+    return nil
+end
+
 -- Objective lines straight from your quest log ("0/10 Mottled Boar slain"), or what the data
 -- says when the quest isn't in your log yet
 local function ObjectiveLines(s, max)
@@ -381,7 +420,12 @@ local function ObjectiveLines(s, max)
                 if o.finished then table.insert(done, ICON.kill .. " " .. GREEN .. o.text .. "|r")
                 else
                     -- an item: who drops it ("3/10 Theramore Medal" says nothing about the marines)
-                    table.insert(out, ICON.kill .. " " .. o.text .. DroppedBy(s.quest, o.text))
+                    local giver = GivenBy(s.quest, o.text)
+                    local want = giver and TradeMissing(s.quest, giver)
+                    if want then
+                        table.insert(out, ICON.talk .. " " .. o.text .. " (" .. GREEN .. giver .. "|r trades it for |cff7db8ff" .. want.name .. "|r)")
+                    elseif giver then table.insert(out, ICON.talk .. " " .. o.text .. " (talk to " .. GREEN .. giver .. "|r)")
+                    else table.insert(out, ICON.kill .. " " .. o.text .. DroppedBy(s.quest, o.text)) end
                 end
             end
         end
@@ -753,7 +797,21 @@ local function Build()
     lock:SetPoint("RIGHT", pause, "LEFT", -4, 0)
     f.lock = lock
     local replan = SmallButton(f, "Interface\\Buttons\\UI-RefreshButton", "R",
-        "Plan again from where you are now.", function() Journey.Replan("button") end)
+        "Plan again from where you are now. Keeps what you added. To clear it, use Start over on the Journey page.\nRight-click: quest somewhere else (zones for your level).",
+        function(_, button)
+            if button == "RightButton" then
+                QCB.db.zonesOpen = true
+                if QCB.OpenView then QCB.OpenView("journey") end
+            else
+                if Journey.Replan("button") then
+                    -- (the first steps can be the same: say that it's a new route)
+                    Journey.plannedAt = GetTime()
+                    Layout()
+                    C_Timer.After(6, function() Layout() end)
+                end
+            end
+        end)
+    replan:RegisterForClicks("LeftButtonUp", "RightButtonUp")
     replan:SetPoint("RIGHT", lock, "LEFT", -4, 0)
     local report = SmallButton(f, "Interface\\Buttons\\UI-GuildButton-PublicNote-Up", "!",
         "Report a problem with this step (wrong step, NPC not here, quest not offered, path blocked). /qw share shows what you can send us.",
@@ -1044,6 +1102,9 @@ Layout = function()
     if recent then
         H.toggle.text:SetText(GREY .. "Skipped: |r" .. Journey.StepLabel(recent) .. "   " .. GOLD .. "Undo|r")
         H.toggle:Show(); hh = 16
+    elseif Journey.plannedAt and GetTime() - Journey.plannedAt < 5 then
+        H.toggle.text:SetText(GOLD .. "New route planned|r")
+        H.toggle:Show(); hh = 16
     elseif #done > 0 then
         H.toggle.text:SetText(GREY .. (open and "- " or "+ ") .. #done .. " done|r")
         H.toggle:Show(); hh = 16
@@ -1128,6 +1189,7 @@ Layout = function()
                 and (": " .. table.concat(plan.trainSpells, ", ", 1, math.min(3, #plan.trainSpells))) or ""
             table.insert(lines, ICON.level .. (" |cffffd100New spells at your class trainer%s|r %s(level %d)|r"):format(what, GREY, plan.trainHint))
         end
+        for _, l in ipairs(BuyLines(plan)) do table.insert(lines, l) end
         t.card.text:SetText(table.concat(lines, "\n"))
         t.card:SetHeight(math.max(44, 28 + t.card.text:GetStringHeight()))
         PinPlace(TargetPlace(first))
@@ -1135,7 +1197,8 @@ Layout = function()
         t.card.step:SetText("")
         t.card.text:SetText(GREY .. (plan and plan.error and ("Couldn't plan: " .. plan.error)
             or (Journey.Manual and Journey.Manual() and "Your journey is empty. Type /qw and choose what to do: a zone, dungeons, keys and attunements."
-            or "Nothing left to plan here. Level up, choose a zone (/qw), or press the refresh button.")) .. "|r")
+            or "Nothing left to plan here. Level up, choose a zone (/qw), or press the refresh button.")) .. "|r"
+            .. (plan and plan.buyFirst and ("\n" .. table.concat(BuyLines(plan), "\n")) or ""))
         t.card:SetHeight(math.max(44, 28 + t.card.text:GetStringHeight()))
         PinPlace(nil)
     end
@@ -1229,6 +1292,43 @@ end
 
 local function Wrap(a) return ((a + math.pi) % (2 * math.pi)) - math.pi end
 
+-- You died: the arrow leads to your body until you're alive again. The game says where it is on the map
+-- you're on or one above it; else it's where you were when you died.
+local diedAt, body, bodyAt
+local function YesFlag(fn)
+    local ok, v = pcall(fn or function() end, "player")
+    return ok and not (issecretvalue and issecretvalue(v)) and v and true or false
+end
+local function BodyPos()
+    if not YesFlag(UnitIsGhost) then body = nil; return nil end
+    if body and GetTime() - bodyAt < 1 then return body end
+    local C = QCB.Catchup
+    bodyAt = GetTime()
+    body = diedAt
+    local uiMap = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    for _ = 1, 3 do
+        if not uiMap then break end
+        local ok, p = pcall(function() return C_DeathInfo.GetCorpseMapPosition(uiMap) end)
+        if ok and type(p) == "table" then
+            local x, y = p.x, p.y
+            if type(p.GetXY) == "function" then x, y = p:GetXY() end
+            local known = type(x) == "number" and not (issecretvalue and issecretvalue(x)) and (x ~= 0 or y ~= 0)
+            local w = known and C.MapToWorld(uiMap, x, y)
+            if w then body = w; break end
+        end
+        local info = C_Map.GetMapInfo and C_Map.GetMapInfo(uiMap)
+        uiMap = info and info.parentMapID and info.parentMapID > 0 and info.parentMapID or nil
+    end
+    return body
+end
+local deathEv = CreateFrame("Frame")
+deathEv:RegisterEvent("PLAYER_DEAD")
+deathEv:SetScript("OnEvent", function()
+    local ok, p = pcall(QCB.Catchup.PlayerWorldPos)
+    diedAt = ok and p or nil
+end)
+Journey.BodyPos = BodyPos
+
 local arrow
 local function BuildArrow()
     local a = CreateFrame("Frame", "QuestweaverJourneyArrow", UIParent)
@@ -1252,13 +1352,29 @@ local function BuildArrow()
     a.name:SetWidth(120)
     a.name:SetWordWrap(false)
     a.name:SetTextColor(0.75, 0.7, 0.6)
-    Tip(a, "Journey arrow", "Points to your next step. Drag to move it. Size, color and on/off: Options > AddOns > Questweaver.")
+    Tip(a, "Journey arrow", "Points to your next step, or to your body when you die. Drag to move it. Size, color and on/off: Options > AddOns > Questweaver.")
     local shown, acc = nil, 0
     a:SetScript("OnUpdate", function(self, elapsed)
         acc = acc + elapsed
         if acc < 0.02 then return end
         local dt = acc
         acc = 0
+        local corpse = not (IsInInstance and IsInInstance()) and BodyPos()
+        if corpse then
+            local here, facing = QCB.Catchup.PlayerWorldPos(), GetPlayerFacing and GetPlayerFacing()
+            local d = QCB.Catchup.Distance(here, corpse)
+            self.done:Hide()
+            self.name:SetText("Your body")
+            self.dist:SetText(d and d < 1e5 and ("%d yd"):format(math.floor(d / 5 + 0.5) * 5) or "")
+            self.tex:SetShown(d and d < 1e5 and facing and true or false)
+            if d and d < 1e5 and facing then
+                local angle = Wrap(math.atan2(corpse.y - here.y, corpse.x - here.x) - facing)
+                shown = shown and (shown + Wrap(angle - shown) * math.min(1, dt * 12)) or angle
+                self.tex:SetRotation(shown)
+                self.tex:SetVertexColor(ArrowColor(shown))
+            end
+            return
+        end
         local g = t and t.card and t.card.group
         local place, camp, camps = TargetPlace(g)
         -- inside a dungeon there's no map to point on: show nothing (it said "Feralas" in Dire Maul)

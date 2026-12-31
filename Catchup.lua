@@ -142,6 +142,8 @@ local function MapToWorld(uiMap, x, y)
     return { cont = cont, x = wx, y = wy }
 end
 
+Catchup.MapToWorld = MapToWorld
+
 function Catchup.WorldPos(loc)
     if not loc or not loc.zone or not loc.x or loc.x < 0 or not loc.y or QCB.IsDungeon(loc.zone) then return nil end
     return MapToWorld(QCB.UiMapForArea(loc.zone), loc.x / 100, loc.y / 100)

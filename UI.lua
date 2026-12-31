@@ -2102,6 +2102,32 @@ local endgameRows = Pool(function()
     return r
 end)
 
+-- Each zone its own icon (they all had the same map); checked, for a client without one of them
+do
+    local I = "Interface\\Icons\\"
+    local ICONS = {
+        [14] = "Spell_Arcane_TeleportOrgrimmar", [215] = "Spell_Arcane_TeleportThunderBluff", [85] = "Spell_Arcane_TeleportUnderCity",
+        [12] = "Spell_Arcane_TeleportStormWind", [1] = "Spell_Arcane_TeleportIronForge", [141] = "Spell_Arcane_TeleportDarnassus",
+        [493] = "Spell_Arcane_TeleportMoonglade",
+        [17] = "Ability_Hunter_Pet_TallStrider", [406] = "Ability_Hunter_EagleEye", [331] = "Spell_Nature_ProtectionformNature",
+        [400] = "Ability_Hunter_Pet_WindSerpent", [405] = "Ability_Hunter_Pet_Scorpid", [15] = "INV_Misc_Head_Dragon_Black",
+        [148] = "Ability_Hunter_Pet_Crab", [357] = "Ability_Hunter_Pet_Hyena", [440] = "Ability_Hunter_Pet_Turtle",
+        [16] = "Spell_Frost_SummonWaterElemental", [361] = "Spell_Nature_CorrosiveBreath", [490] = "Ability_Mount_Raptor",
+        [618] = "Spell_Frost_FrostBolt02", [1377] = "Spell_Nature_InsectSwarm",
+        [130] = "Ability_Hunter_Pet_Wolf", [267] = "INV_Misc_Head_Human_01", [45] = "Spell_Nature_EarthElemental_Totem",
+        [47] = "INV_Misc_Head_Troll_01", [40] = "Ability_Hunter_Pet_Boar", [38] = "Ability_Hunter_Pet_Crocolisk",
+        [44] = "INV_Misc_Head_Gnoll_01", [10] = "Ability_Hunter_Pet_Spider", [11] = "Ability_Hunter_Pet_Raptor",
+        [33] = "Ability_Hunter_Pet_Gorilla", [3] = "Ability_Hunter_Pet_Vulture", [8] = "INV_Misc_MonsterClaw_04",
+        [51] = "Spell_Fire_Volcano", [46] = "INV_Misc_Head_Dragon_Red", [4] = "Spell_Shadow_SummonFelHunter",
+        [28] = "Spell_Shadow_RaiseDead", [139] = "Spell_Shadow_CallofBone", [41] = "Ability_Hunter_Pet_Bat",
+    }
+    function QCB.ZoneIcon(zone)
+        local path = ICONS[zone] and I .. ICONS[zone]
+        if path and (not GetFileIDFromPath or GetFileIDFromPath(path)) then return path end
+        return I .. "INV_Misc_Map_01"
+    end
+end
+
 local function LayoutJourney()
     zoneTitle:SetText("Your journey")
     local J = QCB.Journey
@@ -2200,7 +2226,9 @@ local function LayoutJourney()
         r.btnTip, r.onButton, r.onClick, r.tip = btnTip, onButton, onClick, tip
         y = y + 40
     end
-    local function ZoneRows(limit)
+    -- 3 zones at a time, the one you chose counted; "Other zones" shows the next ones
+    local ZONES = 3
+    local function ZoneRows(open)
         local manual = J.Manual and J.Manual()
         local choices = J.ZoneChoices and J.ZoneChoices() or {}
         local byZone, rows = {}, {}
@@ -2212,25 +2240,34 @@ local function LayoutJourney()
         end
         local nMine = #rows
         for _, c in ipairs(choices) do if byZone[c.zone] then table.insert(rows, c) end end
-        local shown = 0
+        local limit = open and math.max(2, ZONES - nMine) or 0
+        local from = nMine + (QCB.zonePage or 0) * limit
+        if open and from >= #rows then QCB.zonePage, from = nil, nMine end
         for i, c in ipairs(rows) do
-            if i > nMine and shown >= limit then break end
-            if i > nMine then shown = shown + 1 end
+          if i <= nMine or (i > from and i <= from + limit) then
             local chosen = i <= nMine
             local at = chosen and FirstStepIn(c.zone)
-            local cont = QCB.ContinentName and QCB.ContinentName(c.zone)
-            local sub = ("%d quest%s for your level%s%s"):format(c.count, c.count == 1 and "" or "s",
+            local cont = not chosen and QCB.ContinentName and QCB.ContinentName(c.zone)
+            local FIT = { easy = "|cffbbbbbbeasy, less XP|r", good = "|cff40bf40good for your level|r",
+                mixed = "|cffff9a3asome too strong for you|r", hard = "|cffff4040too strong for you|r" }
+            local lvl = c.fit and (", level %s: %s"):format(c.lo == c.hi and c.lo or (c.lo .. "-" .. c.hi), FIT[c.fit]) or ""
+            local sub = ("%d quest%s%s%s%s"):format(c.count, c.count == 1 and "" or "s", lvl,
                 c.log > 0 and (", %d in your log"):format(c.log) or "", cont and ("  |cff808080" .. cont .. "|r") or "")
             if chosen then sub = sub .. (at and ("  |cffff9a3a> step %d of your journey|r"):format(at) or "  |cffff9a3a> in your journey|r") end
-            ChoiceRow("Interface\\Icons\\INV_Misc_Map_01", (chosen and "|cffff9a3a" or "|cffffd100") .. (QCB.ZoneName(c.zone) or "?") .. "|r", sub,
+            ChoiceRow(QCB.ZoneIcon(c.zone), (chosen and "|cffff9a3a" or "|cffffd100") .. (QCB.ZoneName(c.zone) or "?") .. "|r"
+                .. (c.here and "  |cff808080you're here|r" or (c.suggested and "  |cff40bf40suggested|r" or "")), sub,
                 chosen and "Take out" or "Quest here",
                 chosen and "Take this zone out of your journey." or
                     (manual and "Your journey goes here: the zone's quests for your level." or
-                    "Your journey goes here next: the zone's quests for your level, then on as before."),
-                function() if chosen then J.StopZone(c.zone) else J.QuestHere(c.zone) end; J.ForgetChoices() end,
+                    "Your journey goes here next, in place of the zone you chose before."),
+                function() QCB.zonePage = nil; if chosen then J.StopZone(c.zone) else J.QuestHere(c.zone) end; J.ForgetChoices() end,
                 function() QCB.db.lastZone = c.zone end, "Click: see this zone's quests.", chosen)
+          end
         end
-        return #rows - nMine - shown
+        if open and #rows - nMine > limit then
+            ChoiceRow("Interface\\Icons\\INV_Misc_Map_02", "|cffbbbbbbOther zones|r", nil, "Show others", "Show other zones with quests for you.",
+                function() QCB.zonePage = (QCB.zonePage or 0) + 1 end, function() QCB.zonePage = (QCB.zonePage or 0) + 1 end, nil, false)
+        end
     end
     -- Quest rewards you want: pick them on the rewards page (Want), then one journey for all
     local function RewardsRow()
@@ -2269,28 +2306,16 @@ local function LayoutJourney()
             RewardsRow()
             y = y + 4
             text(GOLD .. "Quest in a zone|r  |cff808080(zones with quests for your level, best first)|r")
-            local more = ZoneRows(QCB.db.moreZones and 30 or 6)
-            if more > 0 or QCB.db.moreZones then
-                ChoiceRow("Interface\\Icons\\INV_Misc_Map_02", QCB.db.moreZones and "|cffbbbbbbFewer zones|r" or ("|cffbbbbbb%d more zones|r"):format(more), nil,
-                    nil, nil, nil, function() QCB.db.moreZones = not QCB.db.moreZones or nil end, nil, false)
-            end
+            ZoneRows(true)
         else
             RewardsRow()
             local open = QCB.db.zonesOpen
-            ChoiceRow("Interface\\Icons\\INV_Misc_Map_01", "|cffffd100Quest somewhere else|r",
-                "Choose a zone: your journey goes there next", open and "Close" or "Choose a zone",
+            ChoiceRow("Interface\\Icons\\INV_Misc_Spyglass_03", "|cffffd100Quest somewhere else|r",
+                "Bored here? See which zones fit your level: your journey goes there next", open and "Close" or "Choose a zone",
                 open and "Hide the zones." or "Show zones with quests for your level.",
                 function() QCB.db.zonesOpen = not open or nil end, function() QCB.db.zonesOpen = not open or nil end,
                 nil, false)
-            if not open then
-                ZoneRows(0) -- (the zones you chose)
-            else
-                local more = ZoneRows(QCB.db.moreZones and 30 or 5)
-                if more > 0 or QCB.db.moreZones then
-                    ChoiceRow("Interface\\Icons\\INV_Misc_Map_02", QCB.db.moreZones and "|cffbbbbbbFewer zones|r" or ("|cffbbbbbb%d more zones|r"):format(more), nil,
-                        nil, nil, nil, function() QCB.db.moreZones = not QCB.db.moreZones or nil end, nil, false)
-                end
-            end
+            ZoneRows(open) -- (closed: only the zone you chose)
         end
     end
 
@@ -2426,7 +2451,7 @@ local function LayoutJourney()
         if s.done then
             text = "|cff808080" .. text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "  (done)|r"
         elseif s.waiting then
-            text = "|cff808080" .. text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. "  (when you reach it)|r"
+            text = "|cff808080" .. text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") .. (s.needsItem and ("  (when you have " .. s.needsItem .. ")|r") or "  (when you reach it)|r")
         end
         r.text:SetText(text)
         QCB.Fill(r.bg, 0.25, 0.18, 0.08, i == cur and 0.8 or 0)

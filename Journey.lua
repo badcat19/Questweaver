@@ -35,6 +35,18 @@ local MIX_SHARE = 0.6      -- a neighbouring zone this close to the best one is 
 -- One continent at a time: you stay on yours while it still has this many quests for your
 -- level (cities not counted); then the journey crosses to the one with the most.
 local STAY_WORK = 20
+-- "Plan again" in a zone with this many quests for you: those first, before any other zone
+local HERE_WORK = 3
+local MAX_ZONES = 3 -- zones in one plan
+local STRONG_OFF = os and os.getenv and tonumber(os.getenv("QW_STRONG") or "")
+local SPARE = (os and os.getenv and tonumber(os.getenv("QW_SPARE") or "")) or 1
+local FOREIGN_HOME = (os and os.getenv and tonumber(os.getenv("QW_FHOME") or "")) or 0.5
+local LEAD_MIN = (os and os.getenv and tonumber(os.getenv("QW_LEADMIN") or "")) or 4 -- quests a zone needs to lead a plan
+local SETTLE = (os and os.getenv and tonumber(os.getenv("QW_SETTLE") or "")) or 2 -- levels you stay after crossing the sea
+local SETTLE_WORK = 8 -- unless there are fewer quests than this to do now
+local EASIER = (os and os.getenv and tonumber(os.getenv("QW_EASIER") or "")) or 0.4 -- of the best zone's score
+local LOW_BY = (os and os.getenv and tonumber(os.getenv("QW_LOWBY") or "")) or 5 -- a quest this many levels below you isn't picked for you (hand-made guides: 1 in 10)
+local BETTER_MIN = 8 -- a zone needs this many quests to count as better than the one you're in
 local MAX_ACCEPT_ONLY = 4  -- quests picked up for the other continent in one plan
 local AWAY_FACTOR = (os and os.getenv and tonumber(os.getenv("QW_AWAY") or "")) or 0.6
 -- From level 20 (when the hand-made guides start switching every few levels): a plan that makes
@@ -98,6 +110,18 @@ local function KillShare(id)
     return (1 + KILL_SHARE * f) / (1 + KILL_SHARE)
 end
 
+-- Mobs a level or two below you are the ones to fight; stronger ones make a zone worth less (the owner,
+-- 2026-12-31: 27s and 28s in Ashenvale at 25)
+local COMFORT_OFF = os and os.getenv and os.getenv("QW_NOCOMFORT")
+local function Comfort(id, level)
+    if COMFORT_OFF then return 1 end
+    local f = level >= 10 and QCB.ZoneGuide.FightLevel(id)
+    local d = f and f - level or -1
+    -- (and well below you they pay little: a level 18 quest at 25)
+    if d <= -4 then return (d == -4 and 0.85) or (d == -5 and 0.65) or 0.35 end
+    return (d < 0 and 1) or (d == 0 and 0.85) or (d == 1 and 0.55) or (d == 2 and 0.3) or 0.15
+end
+
 -- The continent of a zone as the map knows it (the same number distances use); nil for
 -- dungeons and places without a map
 local contCache = {}
@@ -154,11 +178,40 @@ local function ZoneSpot(ids)
     return { cont = cont, x = sx / n, y = sy / n }
 end
 
+-- The quests in your log with their next part in this zone (mobs, or the one who takes it back) that
+-- you can do now. kept: quests in steps that stay as they are, done by then.
+local function LogHere(zone, kept)
+    local C, ZG = QCB.Catchup, QCB.ZoneGuide
+    local level, out, n = UnitLevel("player"), {}, 0
+    local green = GetQuestGreenRange and GetQuestGreenRange() or 8
+    for id, q in pairs(zone and QCB.quests or {}) do
+        if QCB.IsOnQuest(id) and not (kept and kept[id]) and not State().skipped[id] then
+            local ready = (C_QuestLog.ReadyForTurnIn and C_QuestLog.ReadyForTurnIn(id))
+                or (C_QuestLog.IsComplete and C_QuestLog.IsComplete(id))
+            local loc, count
+            if not ready then
+                local _
+                loc, _, count = C.ObjectiveInfo(id, q.zone)
+                if (count or 0) == 0 then loc = nil end
+            end
+            loc = loc or C.EndLoc(id, q.zone)
+            local z = loc and loc.zone
+            local can = ready or (level - QuestLevel(id) <= green and not ZG.EliteFor(id, level) and (not ZG.MobNeed or ZG.MobNeed(id) <= level))
+            if z and can and (QCB.ParentZone(z) or z) == zone and not PlaceOffContinent(id, ContOf(zone)) then
+                out[id], n = true, n + 1
+            end
+        end
+    end
+    return out, n
+end
+
 -- The quests the next plan is made of. Returns ids, chosen zones, and the zone scores.
 -- avoid: quests to leave out (a plan made of them came out empty); flip: go to the other
 -- continent (this one has nothing left that can be planned); fromPos/fromZone: where the steps
--- kept before this part leave you (Extend), instead of where you stand
-function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
+-- kept before this part leave you (Extend), instead of where you stand; kept: the quests of those
+-- steps; leave: cross even with quests in your log to do here. The last result: those quests, when
+-- the plan is only this zone, to finish them before crossing.
+function Journey.Pick(avoid, flip, peek, fromPos, fromZone, kept, leave)
     local level = UnitLevel("player")
     local green = GetQuestGreenRange and GetQuestGreenRange() or 8
     local skipped = State().skipped
@@ -182,6 +235,68 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
                 if ql > 0 and level - ql <= green and ql <= level + 4 and (q.req or 0) <= level + 3 and not blocked and mobOk then
                     pool[id] = st
                 end
+            end
+        end
+    end
+    -- Left out below, but doable: they still count for staying on this continent (without them the sea was
+    -- crossed twice as often: 485 times in the 18 long runs instead of 274)
+    local spare = {}
+    local function Spare(id)
+        local c = pool[id] == ST.AVAILABLE and not CAPITALS[QCB.quests[id].zone] and ContOf(QCB.quests[id].zone)
+        if c and SPARE > 0 then spare[c] = (spare[c] or 0) + SPARE end
+    end
+    -- Quests 5 or more levels below you: out, unless they lead to at least two at your level for
+    -- each low one on the way (Goblin Invaders, 19, opens four, behind four low ones: not worth it), or there's hardly
+    -- anything else on this continent (Stolen Silver, 18, the end of its chain, at 25: the owner, 2026-12-31).
+    -- Class quests stay.
+    if level >= 12 and not Journey.Manual() then
+        local low, need, cont, left = {}, {}, ContOf(fromZone or QCB.PlayerZone()), 0
+        for id, st in pairs(pool) do
+            local class = get(ns.DB.Quest, "requiredClasses", id)
+            local lv = math.max(QuestLevel(id), QCB.ZoneGuide.MobLevel and QCB.ZoneGuide.MobLevel(id) or 0)
+            if level - lv >= LOW_BY and not (type(class) == "number" and class ~= 0) then low[id] = true
+            elseif st == ST.AVAILABLE and ContOf(QCB.quests[id].zone) == cont then left = left + 1 end
+        end
+        local function mark(id, seen, id0)
+            local q = QCB.quests[id]
+            for _, l in ipairs({ q and q.preGroup or {}, q and q.preSingle or {} }) do
+                for _, x in ipairs(l) do
+                    if pool[x] and not seen[x] then
+                        seen[x] = true
+                        need[x] = (need[x] or 0) + (low[id0] and -2 or 1)
+                        mark(x, seen, id0)
+                    end
+                end
+            end
+        end
+        for id in pairs(pool) do mark(id, {}, id) end
+        for id in pairs(left >= BETTER_MIN and low or {}) do
+            if (need[id] or 0) < 2 then Spare(id); pool[id] = nil end -- (itself is one of the low ones)
+        end
+    end
+    -- Mobs up to your own level; only when this continent has too little of that, up to three above.
+    -- (Locked ones two: you'll have grown by then. Below 10 and at the top level: as they come.)
+    local strong = {} -- the fights left out, by zone: how strong it is there
+    if level >= 10 and not Journey.Manual() then
+        local fight, cont, nAt = {}, ContOf(fromZone or QCB.PlayerZone()), { [0] = 0, 0, 0, 0 }
+        for id, st in pairs(pool) do
+            fight[id] = QCB.ZoneGuide.FightLevel(id) or 0
+            -- (another race's starting zone doesn't make it enough: its easy quests emptied the Barrens for an orc at 12)
+            if st == ST.AVAILABLE and ContOf(QCB.quests[id].zone) == cont and not QCB.ZoneGuide.IsForeignHome(QCB.quests[id].zone) then
+                for d = 0, 3 do if fight[id] <= level + d then nAt[d] = nAt[d] + 1 end end
+            end
+        end
+        local above = STRONG_OFF or (nAt[0] >= STAY_WORK and 0) or (nAt[1] >= STAY_WORK and 1)
+            or (nAt[2] >= STAY_WORK and 2) or 3
+        -- (below 20 and at the end a zone is made of quests a level or two above you: the Barrens at 12, Winterspring at 58)
+        if not STRONG_OFF and (level < 20 or level >= 55) then above = math.max(above, 2) end
+        for id, f in pairs(fight) do
+            if f > level + math.max(above, pool[id] == ST.LOCKED and 2 or 0) then
+                local z = QCB.quests[id].zone
+                strong[z] = strong[z] or {}
+                table.insert(strong[z], f)
+                Spare(id)
+                pool[id] = nil
             end
         end
     end
@@ -263,14 +378,14 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
         local z = zoneOf(id)
         zones[z] = zones[z] or { zone = z, ids = {}, log = {}, xp = 0 }
         table.insert(zones[z].ids, id)
-        zones[z].xp = zones[z].xp + XPAt(id, level) * KillShare(id)
+        zones[z].xp = zones[z].xp + XPAt(id, level) * KillShare(id) * Comfort(id, level)
     end
     for id in pairs(inLog) do
         local z = zoneOf(id)
         if z and not QCB.IsDungeon(z) then
             zones[z] = zones[z] or { zone = z, ids = {}, log = {}, xp = 0 }
             table.insert(zones[z].log, id)
-            zones[z].xp = zones[z].xp + XPAt(id, level) * KillShare(id) * 1.5 -- already started: worth more
+            zones[z].xp = zones[z].xp + XPAt(id, level) * KillShare(id) * Comfort(id, level) * 1.5 -- already started: worth more
         end
     end
     local C = QCB.Catchup
@@ -292,6 +407,9 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
     for _, z in pairs(zones) do
       if not (level < 10 and HOME_ZONES[z.zone] and z.zone ~= myHome and z.zone ~= here and #z.log == 0) then
         local count = #z.ids + #z.log
+        -- (the rest of its quests too strong for you: so are the mobs you meet on the way)
+        z.strong = strong[z.zone] or {}
+        z.xp = z.xp * (1 - 0.5 * #z.strong / math.max(1, #z.strong + count))
         -- a quest above your level is slower (stronger mobs, more deaths): 15% per level above
         local seconds = 0
         for _, list in ipairs({ z.ids, z.log }) do
@@ -312,6 +430,9 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
             seconds = seconds + (fly and math.min(d / 25 + 60, d / speed) or d / speed)
         end
         z.score = z.xp / math.max(seconds, 60)
+        -- another race's starting zone: you have outgrown most of it, and your own next zone waits
+        if level >= 10 and HOME_ZONES[z.zone] and z.zone ~= myHome and z.zone ~= here and #z.log == 0 then z.score = z.score * FOREIGN_HOME end
+        z.rate = z.score -- (XP for the time, the way there counted)
         -- nearby first: another continent has to be clearly better, not a bit (a big zone over
         -- the sea otherwise always wins, its trip shared by all its quests)
         if away then z.score = z.score * AWAY_FACTOR end
@@ -336,7 +457,13 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
         local keep = {}
         focusList = {}
         for _, zid in ipairs(st.focus) do
-            if byZone[zid] then
+            -- (only quests in your log there that are still too strong: nothing to do there now)
+            local z = byZone[zid]
+            if z and #z.ids == 0 and not Journey.Manual() then
+                local _, n = LogHere(zid, kept)
+                if n == 0 then z = nil end
+            end
+            if z then
                 table.insert(focusList, byZone[zid]); table.insert(keep, zid)
             elseif avoid == nil and not peek then
                 Journey.Diary("zone done", QCB.ZoneName(zid) or tostring(zid))
@@ -368,12 +495,18 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
             work[z.cont] = (work[z.cont] or 0) + n
         end
     end
+    for c, w in pairs(spare) do work[c] = (work[c] or 0) + w end
     -- (when both are thin, you cross only for clearly more: no going back and forth)
     local goCont = herePos and herePos.cont
     -- below level 10 you stay on your race's continent (a goal can take you away for a moment)
     local homeCont = level < 10 and myHome and ContOf(myHome)
     if homeCont then goCont = homeCont end
     local hereWork = goCont and (work[goCont] or 0) or -1
+    -- Just crossed: you stay a while, until there's next to nothing left (a troll crossed four times at 30;
+    -- hand-made routes stay a few levels)
+    local crossed = State().crossed
+    local settled = not (crossed and goCont and crossed.cont == goCont and level >= crossed.level
+        and level - crossed.level < SETTLE)
     if homeCont then
         -- stays
     elseif flip and goCont then
@@ -381,7 +514,7 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
         for c, w in pairs(work) do
             if c ~= from and w > best then goCont, best = c, w end
         end
-    elseif not goCont or hereWork < STAY_WORK then
+    elseif not goCont or hereWork < ((settled and STAY_WORK) or SETTLE_WORK) then
         local best = hereWork
         for c, w in pairs(work) do
             if c ~= goCont and w > best and (hereWork < 0 or w >= math.max(STAY_WORK, hereWork * 1.5)) then
@@ -394,6 +527,47 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
             if c ~= goCont and w >= best then goCont, best = c, w end
         end
     end
+    if not peek and level >= 10 and goCont and herePos and goCont ~= herePos.cont then
+        State().crossed = { cont = goCont, level = level }
+    end
+    -- About to cross with quests in your log you can do right here: this zone first, then the sea
+    -- (the owner stood in front of the mobs in Silverpine and was sent to the Barrens, 2026-12-29)
+    local finish
+    local hereCont = herePos and herePos.cont
+    -- Is this zone worth staying in? Not when another one is clearly better at your level, the way there
+    -- counted (Silverpine at 25: half of what Hillsbrad gives). A zone with a handful of quests is no
+    -- reason to leave (5 in Mulgore at 30).
+    local bestRate, worth = 0, false
+    for _, z in ipairs(list) do
+        if not z.city and z.zone ~= here and z.count >= BETTER_MIN then bestRate = math.max(bestRate, z.rate) end
+    end
+    worth = zones[here] and (zones[here].rate or 0) * STAY_BONUS >= bestRate or false
+    -- You pressed "Plan again" in this zone: its quests to pick up count too, and it goes before the
+    -- zones next to it as well (Hillsbrad at 25, 18 quests on this continent against 54, and it sent
+    -- the owner to Ashenvale, 2026-12-30; from Stonetalon it went to Ashenvale, from Desolace to Mulgore)
+    local asked = st.hereZone and st.hereZone == here and not CAPITALS[here]
+    if not homeCont and not focusList and hereCont and (asked or goCont ~= hereCont) then
+        local log, n = LogHere(here, kept)
+        local take, m = {}, 0
+        for _, id in ipairs(asked and worth and zones[here].ids or {}) do
+            if pool[id] == ST.AVAILABLE and not (kept and kept[id]) and not ZG.EliteFor(id, level)
+                and (not ZG.MobNeed or ZG.MobNeed(id) <= level) then
+                take[id], m = true, m + 1
+            end
+        end
+        if n + m >= (st.hereBusy and 1 or HERE_WORK) then
+            for id in pairs(take) do log[id], n = true, n + 1 end
+        elseif goCont == hereCont then
+            n = 0 -- (hardly anything here: the usual plan, this zone in it by distance)
+        end
+        if asked and not worth and goCont == hereCont then n = 0 end
+        if n > 0 and not leave then
+            goCont, finish = hereCont, log
+            if asked and not peek then st.hereBusy = true end
+        elseif asked and not peek then
+            st.hereZone, st.hereBusy = nil, nil -- nothing left here
+        end
+    end
     if os and os.getenv and os.getenv("QW_WORKLOG") and not peek then
         local out, elite = {}, {}
         for _, z in ipairs(list) do
@@ -404,20 +578,41 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
             end
         end
         for c, w in pairs(work) do out[#out + 1] = ("%s=%.1f(elite %d)"):format(tostring(c), w, elite[c] or 0) end
+        local rates = {}
+        for _, z in ipairs(list) do
+            if (z.rate and not z.city and #rates < 9) or z.zone == here then
+                rates[#rates + 1] = ("%s%s=%.2f/%d"):format(z.zone == here and "*" or "", tostring(z.zone), z.rate, z.count)
+            end
+        end
+        print("  RATES " .. table.concat(rates, " "))
         print(("  WORK L%d here %s go %s: %s"):format(level, tostring(herePos and herePos.cont), tostring(goCont), table.concat(out, " ")))
     end
     if focusList then
-        list = focusList -- (yours: any continent, in your order)
+        -- yours: any continent, in your order; when they have few quests for you, the best zones around go on
+        list = {}
+        for _, z in ipairs(focusList) do table.insert(list, z) end
+        for _, z in ipairs(Journey.Manual() and {} or fullList) do
+            if not z.city and z.cont == focusList[1].cont and not Journey.IsFocusZone(z.zone) then table.insert(list, z) end
+        end
     elseif goCont then
         local only = {}
         for _, z in ipairs(list) do
-            if z.cont == nil or z.cont == goCont then table.insert(only, z) end
+            if finish then
+                -- (another zone is clearly better: just what's in your log here, nothing new)
+                if z.zone == here then
+                    table.insert(only, worth and z or setmetatable({ ids = {} }, { __index = z }))
+                end
+            elseif z.cont == nil or z.cont == goCont then table.insert(only, z) end
         end
+        if finish and #only == 0 then only[1] = { zone = here, ids = {}, log = {}, xp = 0, score = 0, count = 0, cont = goCont } end
         if #only > 0 then list = only end
     end
     -- cities never lead: the best non-city zone first, a city can follow as the mixed-in one
+    -- nor does a zone with a quest or two (one good quest in Mulgore led an orc's plan in Stranglethorn at 34)
+    local enough = false
+    for _, z in ipairs(list) do if not z.city and z.count >= LEAD_MIN then enough = true end end
     for i, z in ipairs(focusList and {} or list) do
-        if not z.city then
+        if not z.city and (not enough or z.count >= LEAD_MIN) then
             if i > 1 then table.remove(list, i); table.insert(list, 1, z) end
             break
         end
@@ -428,14 +623,35 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
     -- Stonetalon at 17-22) instead of emptying one zone first.
     local manual = Journey.Manual()
     local maxQuests = manual and MAX_CHOSEN or MAX_QUESTS
-    local mix = list[2] and list[1] and list[2].cont == list[1].cont and list[2].score >= MIX_SHARE * list[1].score
+    local mix = not focusList and list[2] and list[1] and list[2].cont == list[1].cont and list[2].score >= MIX_SHARE * list[1].score
     local ids, chosen, n = {}, {}, 0
+    -- An easier zone nearby goes in too (Stonetalon before Ashenvale at 25): the route does it first,
+    -- the harder one is still there a level later
+    local avgs, hardest = {}, nil
+    local function Avg(z)
+        if avgs[z] == nil then
+            local sum, c = 0, 0
+            for _, id in ipairs(z.ids) do
+                local fight = QCB.ZoneGuide.FightLevel(id)
+                if fight and fight <= level + 3 then sum, c = sum + fight, c + 1 end
+            end
+            avgs[z] = c >= 3 and sum / c or false
+        end
+        return avgs[z]
+    end
+    local function Easier(z)
+        local a = EASIER > 0 and level >= 12 and not manual and #z.ids >= BETTER_MIN and not z.city and list[1]
+            and z.cont == list[1].cont and z.score >= EASIER * list[1].score and Avg(z)
+        return a and hardest and a <= hardest - 0.5 or false
+    end
     for i, z in ipairs(list) do
-        local keepGoing = (mix and i == 2) or focusList ~= nil
+        local keepGoing = (mix and i == 2) or (focusList ~= nil and i <= #focusList) or Easier(z)
+        if #chosen >= MAX_ZONES and not Journey.Manual() then break end
         if n >= TARGET_QUESTS and #chosen > 0 and not keepGoing then break end
         if n >= maxQuests then break end -- a zone that doesn't fully fit gives its best quests
         local cap = (mix and i == 1) and math.floor(maxQuests * 0.65) or maxQuests
         table.insert(chosen, z.zone)
+        if Avg(z) and (not hardest or Avg(z) > hardest) then hardest = Avg(z) end
         for _, id in ipairs(z.log) do table.insert(ids, id) end
         table.sort(z.ids, function(a, b) return XPAt(a, level) > XPAt(b, level) end)
         if manual then
@@ -528,6 +744,12 @@ function Journey.Pick(avoid, flip, peek, fromPos, fromZone)
         end
     end
 
+    if finish then
+        local have = {}
+        for _, id in ipairs(ids) do have[id] = true end
+        for id in pairs(finish) do if not have[id] then table.insert(ids, id) end end
+        return ids, chosen, list, fullList, finish
+    end
     -- (at the top level only the zones you chose: no pick-ups or class quests on the side)
     if Journey.Manual() then return ids, chosen, list, fullList end
     -- a few quests for the other continent you can pick up on this one
@@ -583,14 +805,15 @@ function Journey.IsFocusZone(z)
     return false
 end
 
--- "Quest here next": the zone goes first (before other zones you chose) and the route is planned
--- again from where you are
+-- "Quest here next": the zone goes first and the route is planned again from where you are. While you level
+-- it takes the place of the one you chose before; at the top level they add up.
 function Journey.QuestHere(z)
     if not z then return end
     local st = State()
-    st.focus = st.focus or {}
+    st.focus = Journey.Manual() and st.focus or {}
     for i = #st.focus, 1, -1 do if st.focus[i] == z then table.remove(st.focus, i) end end
     table.insert(st.focus, 1, z)
+    if st.focusBeen then st.focusBeen[z] = nil end
     Journey.Diary("zone chosen", QCB.ZoneName(z) or tostring(z))
     if Journey.IsActive() then Journey.Replan("zone: " .. (QCB.ZoneName(z) or tostring(z))) else Journey.Start() end
 end
@@ -612,14 +835,78 @@ end
 
 -- Zones with quests for you now, best first (for "Quest in a zone"); kept a few seconds
 local choicesCache, choicesAt, choicesLevel
+-- How hard a zone's quests are for you now: lowest and highest level (the mobs count), and in words
+-- ("hard": two in three above you; "easy": half of them 5 or more below)
+local function ZoneFit(z, level)
+    local ZG = QCB.ZoneGuide
+    local lo, hi
+    local n, hard, easy, fine, sum = 0, 0, 0, 0, 0
+    for _, l in ipairs({ z.ids, z.log }) do
+        for _, id in ipairs(l) do
+            local ql = QuestLevel(id)
+            local fight = ql > 0 and ql <= level + 8 and not ZG.EliteFor(id, level) and ZG.FightLevel(id)
+            if fight then
+                lo, hi, n = math.min(lo or fight, fight), math.max(hi or fight, fight), n + 1
+                if fight > level then hard = hard + 1
+                elseif fight <= level - LOW_BY then easy = easy + 1
+                else fine, sum = fine + 1, sum + fight end
+            end
+        end
+    end
+    for _, fight in ipairs(z.strong or {}) do
+        lo, hi, n, hard = math.min(lo or fight, fight), math.max(hi or fight, fight), n + 1, hard + 1
+    end
+    if n == 0 then return nil end
+    local fit = (hard > fine * 2 and "hard") or (easy * 2 >= n and "easy") or (hard * 10 >= n * 3 and "mixed") or "good"
+    return fit, lo, hi, fine, fine > 0 and sum / fine or nil
+end
+
 function Journey.ZoneChoices()
     local level = UnitLevel("player")
     if choicesCache and choicesLevel == level and GetTime() - choicesAt < 20 then return choicesCache end
     local ok, _, _, _, list = pcall(Journey.Pick, nil, nil, true)
     local out = {}
+    local here = QCB.PlayerZone()
     for _, z in ipairs(ok and list or {}) do
         if not z.city and z.count > 0 then
-            table.insert(out, { zone = z.zone, count = z.count, log = #z.log, cont = z.cont, away = z.away })
+            local fit, lo, hi, fine, avg = ZoneFit(z, level)
+            local c = { zone = z.zone, count = z.count, log = #z.log, cont = z.cont, away = z.away,
+                fit = fit, lo = lo, hi = hi, fine = fine or 0, avg = avg, here = z.zone == here or nil }
+            table.insert(out, c)
+        end
+    end
+    -- zones at your level first, the ones too strong for you last (best first within each)
+    local ORDER, at = { good = 1, easy = 2, mixed = 3, hard = 4 }, {}
+    for i, c in ipairs(out) do at[c] = i end
+    table.sort(out, function(a, b)
+        local x, y = ORDER[a.fit] or 2, ORDER[b.fit] or 2
+        if a.count < BETTER_MIN then x = x + 2 end
+        if b.count < BETTER_MIN then y = y + 2 end
+        if x ~= y then return x < y end
+        -- the easier one first: the other is still there a level later
+        if a.avg and b.avg and math.abs(a.avg - b.avg) >= 0.1 then return a.avg < b.avg end
+        return at[a] < at[b]
+    end)
+    -- the next zone your route works in is the one suggested (list and route say the same)
+    local work, nextZone = {}, nil
+    for _, s in ipairs(Journey.plan and not Journey.Manual() and Journey.plan.steps or {}) do
+        if s.kind == "objectives" and not s.done and not s.dungeon and s.zone and s.zone ~= here then
+            work[s.zone] = (work[s.zone] or 0) + 1
+            if work[s.zone] >= 3 then nextZone = s.zone; break end
+        end
+    end
+    for i, c in ipairs(out) do
+        if c.zone == nextZone and c.fit ~= "hard" and not Journey.IsFocusZone(c.zone) then
+            c.suggested = true
+            table.insert(out, 1, table.remove(out, i))
+            choicesCache, choicesAt, choicesLevel = out, GetTime(), level
+            return out
+        end
+    end
+    for _, c in ipairs(out) do
+        if not c.here and c.count >= BETTER_MIN and (c.fit == "good" or c.fit == "mixed") and not Journey.IsFocusZone(c.zone) then
+            c.suggested = true
+            break
         end
     end
     choicesCache, choicesAt, choicesLevel = out, GetTime(), level
@@ -647,7 +934,8 @@ local TRAINER_LOOKAHEAD = 30  -- steps to look ahead for one; none: a reminder i
 --    planned again once
 -- 4: 5.13.0 plans one continent at a time, picks your race's versions and leaves battleground
 --    quests out until you have the marks: routes from before are planned again once
-local PLAN_VERSION = 4
+-- 5, 6, 7: quests at your level, one zone at a time
+local PLAN_VERSION = 10
 local lastReplan = 0
 
 local function Diary(event, detail)
@@ -1111,7 +1399,7 @@ local function GrindAt(steps)
     return #steps + 1
 end
 local function MakePart(first, lockedIds, opts)
-    local best, avoid, flip
+    local best, avoid, flip, leave
     local attempt = 0
     while attempt < 4 do
         attempt = attempt + 1
@@ -1125,10 +1413,11 @@ local function MakePart(first, lockedIds, opts)
             local soon = best and GRIND_SOON and lvl >= CROSS_FROM and not Journey.Manual()
                 and #Journey.FocusZones() == 0 and GrindAt(best.steps) <= GRIND_SOON
                 and lvl >= (State().grindFlip or -99) + FLIP_WAIT
+                and not (SETTLE > 0 and State().crossed and lvl - State().crossed.level < 1 and lvl >= State().crossed.level)
             if not soon or best.flipped then break end
             avoid, flip = nil, true
         end
-        local ids, zones, scores = Journey.Pick(avoid, flip, nil, opts and opts.startPos, opts and opts.startZone)
+        local ids, zones, scores, _, finish = Journey.Pick(avoid, flip, nil, opts and opts.startPos, opts and opts.startZone, lockedIds, leave)
         local picked = {}
         for _, id in ipairs(ids) do picked[id] = true end
         local have = {}
@@ -1150,13 +1439,39 @@ local function MakePart(first, lockedIds, opts)
             for _, z in ipairs(Journey.FocusZones()) do o.stayIn[z] = true end
             for _, id in ipairs(Journey.GoalQuests()) do o.goals[id] = true end
         end
+        -- (a zone you chose leads until the route has worked in it and moved on: quests that open there
+        -- later don't pull you back out of the next zone)
+        if not Journey.Manual() then
+            local been = State().focusBeen or {}
+            for _, z in ipairs(Journey.FocusZones()) do
+                if not been[z] then o.first = o.first or {}; table.insert(o.first, z) end
+            end
+        end
+        -- quests that pay little for the way there are left out, not what you added yourself
+        if not Journey.Manual() then
+            o.dropPoor = {}
+            for _, id in ipairs(Journey.GoalQuests()) do o.dropPoor[id] = true end
+            for id in pairs(lockedIds or {}) do o.dropPoor[id] = true end
+        end
         local steps, excluded = QCB.ZoneGuide.PlanSteps(ids, o)
         for _, w in ipairs(waiting) do table.insert(excluded, w) end
         local new = 0
         for _, st in ipairs(steps) do
             if st.kind == "turnin" and picked[st.quest] then new = new + 1 end
         end
-        if attempt == 4 then
+        -- your log here first: a short plan is fine, the crossing comes when it runs low. None of them
+        -- planned: this attempt again, crossing.
+        local planned = false
+        for _, st in ipairs(finish and steps or {}) do
+            if st.quest and finish[st.quest] then planned = true end
+        end
+        if planned then
+            Diary("plan", ("quests to finish in %s before you move on"):format(QCB.ZoneName(zones[1]) or "this zone"))
+            return { steps = steps, excluded = excluded, zones = zones, scores = scores, new = new }
+        end
+        if finish then
+            leave, attempt = true, attempt - 1
+        elseif attempt == 4 then
             if new >= MIN_NEW and GrindAt(steps) >= GrindAt(best.steps) + GRIND_SOON / 2 then
                 Diary("plan", ("grinding soon here (step %d): the other continent has quests (first grind at step %d)")
                     :format(GrindAt(best.steps), GrindAt(steps)))
@@ -1165,10 +1480,12 @@ local function MakePart(first, lockedIds, opts)
             end
             break
         end
-        if not best or new > best.new then
+        if not finish and (not best or new > best.new) then
             best = { steps = steps, excluded = excluded, zones = zones, scores = scores, new = new, flipped = flip }
         end
-        if new >= MIN_NEW or #(zones or {}) == 0 then
+        if finish then
+            -- (again)
+        elseif new >= MIN_NEW or #(zones or {}) == 0 then
             -- (a good plan: one more look only if it makes you grind soon)
             attempt = 3
         elseif attempt < 3 then
@@ -1189,6 +1506,7 @@ end
 function Journey.Replan(reason)
     if not (QCB.EnsureIndex and QCB.EnsureIndex()) then return false end
     lastReplan = GetTime()
+    if reason == "button" then State().hereZone, State().hereBusy = QCB.PlayerZone(), nil end
     -- chains you put on top come first, the rest is planned from where they end
     if #Journey.TopQuests() > 0 then
         local plan = { steps = {}, excluded = {}, zones = {}, made = time(), level = UnitLevel("player"),
@@ -1247,6 +1565,7 @@ function Journey.Extend(reason, lockSteps)
     end
     local keep, assume = {}, { done = {}, accepted = {}, ready = {}, collected = {} }
     local doneKept, locked = 0, 0
+    local logShift = 0 -- (your log was full, two hand-ins were kept, and it still left a quest next door behind)
     local lastPlace, lastZone = nil, QCB.PlayerZone()
     -- the last few steps you've done stay (for the Journey page), then the locked ones
     local doneTotal = 0
@@ -1276,6 +1595,13 @@ function Journey.Extend(reason, lockSteps)
                 and not (plan.blocked and plan.blocked[s.quest]) and not s.skipped then
                 local p = s.place and QCB.Catchup.WorldPos(s.place)
                 if p and p.cont ~= doneCont then behind[s.quest] = true end
+            end
+            -- you bought what it waited for, somewhere else: planned for when you're back there
+            if s.needsItem and not s.waiting and not s.done then
+                if lastDone and i < lastDone and not s.top and not s.skipped and s.zone ~= QCB.PlayerZone() then
+                    behind[s.quest] = true
+                end
+                s.needsItem = nil
             end
         end
         -- (the whole quest goes back: a hand-in kept further on without its accept is a step
@@ -1325,7 +1651,9 @@ function Journey.Extend(reason, lockSteps)
                 elseif s.kind == "objectives" then assume.ready[s.quest] = true
                 elseif s.kind == "turnin" then assume.done[s.quest] = true end
             end
-            if not (s.top and s.waiting) then
+            if not s.waiting then -- (a step that waits isn't where you'll be)
+                if s.kind == "accept" and s.quest and not QCB.IsOnQuest(s.quest) then logShift = logShift + 1
+                elseif s.kind == "turnin" then logShift = logShift - 1 end
                 if s.place then lastPlace = s.place end
                 lastZone = s.toZone or s.zone or lastZone
             end
@@ -1338,7 +1666,13 @@ function Journey.Extend(reason, lockSteps)
         local startPos = lastPlace and QCB.Catchup.WorldPos(lastPlace) or nil
         local lockedIds = {}
         for _, ks in ipairs(keep) do if ks.quest and not ks.done then lockedIds[ks.quest] = true end end
-        local part = MakePart(first, lockedIds, { assume = assume, startPos = startPos, startZone = lastZone })
+        for _, s in ipairs(keep) do
+            if s.kind == "objectives" and s.zone and s.zone ~= lastZone and Journey.IsFocusZone(s.zone) then
+                State().focusBeen = State().focusBeen or {}
+                State().focusBeen[s.zone] = true
+            end
+        end
+        local part = MakePart(first, lockedIds, { assume = assume, startPos = startPos, startZone = lastZone, logShift = logShift })
         local tail, excluded = part.steps, part.excluded
         local tailFrom = #keep + 1
         -- a "reach level N" the kept steps already have isn't repeated
@@ -1491,6 +1825,27 @@ local function Waiting(s, gated)
     return gated[s.quest] == true
 end
 
+-- A trip of a chain on top whose quests there all wait for a level waits with them: "Travel to the
+-- Barrens" for Weapons of Choice (level 23) was the next step for the owner's level 19 priest in
+-- Silverpine, and the rest was planned from the Barrens (2026-12-29)
+-- The same for any trip: You're Hired! (mobs of level 30, in the log at 25) sent the owner from the camp in
+-- Ashenvale to the Barrens and straight back, with nothing to do there (2026-12-30)
+local function TripWaits(steps, at, gated)
+    local seen, top = false, steps[at].top
+    for i = at + 1, #steps do
+        local s = steps[i]
+        if (s.top or not top) and not s.done and not s.skipped then
+            if s.kind == "fly" or s.kind == "travel" then
+                if seen then break end -- the next trip
+            else
+                if not Waiting(s, gated) then return false end
+                seen = true
+            end
+        end
+    end
+    return seen
+end
+
 -- Raptors and plainstriders live all over: no trip of their own while something else in your log is
 -- close by. The nearest such step goes first and you kill them on the way (the tracker says "While
 -- you walk"). The owner hunted plainstriders next to the mushrooms of Fungal Spores, planned as
@@ -1598,10 +1953,13 @@ local STOP_SAVES = 30 -- yards: less isn't worth changing the steps you see
 local function TidyStop(plan, current)
     local C, steps = QCB.Catchup, plan.steps
     if not current then return false end
-    local acts, npcs, slots, last = {}, {}, {}, nil
+    local acts, npcs, slots, picked, last = {}, {}, {}, {}, nil
     local next_
     for i = current, #steps do
         local s = steps[i]
+        -- (the objectives of a quest picked up in this stop, waiting for a level: the pickup can't move past
+        -- them. The Monster Surfaces at 39: "kill" came before "accept")
+        if s.waiting and not s.done and s.quest and picked[s.quest] then next_ = i; break end
         if not s.done and not s.waiting then
             local p = (s.kind == "accept" or s.kind == "turnin") and s.quest and s.who and s.place and not s.asked and not s.top
                 and not s.skipped and not s.dungeon and not s.fromItem and C.WorldPos(s.place)
@@ -1609,6 +1967,7 @@ local function TidyStop(plan, current)
             last = p
             table.insert(acts, { s = s, pos = p, who = s.who, need = {} })
             table.insert(slots, i)
+            if s.kind == "accept" then picked[s.quest] = true end
         end
     end
     if #acts < 2 then return false end
@@ -1726,6 +2085,23 @@ local function LevelGated(plan)
         if fight and s.quest and not gated[s.quest] and need > level
             and not (C_QuestLog.IsComplete and C_QuestLog.IsComplete(s.quest)) then
             gated[s.quest] = "mobs"
+        end
+    end
+    -- something to buy first (the Deadly Blunderbuss Pixel wants for Warsong Supplies): the whole quest
+    -- waits until it's in your bags, and the tracker says what to buy (the owner, 2026-12-30)
+    plan.buyFirst = nil
+    for _, s in ipairs(plan.steps) do
+        local id = s.quest
+        local buy = id and not s.done and not s.skipped and gated[id] ~= true
+            and not (plan.blocked and plan.blocked[id]) and QCB.ZoneGuide.BuyFirst(id)
+        if buy and ItemCount(buy.id) == 0 and ItemCount(buy.gives) == 0 and not QCB.IsCompleted(id)
+            and not (C_QuestLog.IsComplete and C_QuestLog.IsComplete(id)) then
+            if not gated[id] then
+                plan.buyFirst = plan.buyFirst or {}
+                table.insert(plan.buyFirst, { id = buy.id, name = buy.name, quest = id })
+            end
+            gated[id] = true
+            for _, x in ipairs(plan.steps) do if x.quest == id and not x.done then x.needsItem = buy.name end end
         end
     end
     -- and the quests that need one of those first (the rest of the chain waits with it)
@@ -1886,7 +2262,8 @@ function Journey.Update(quiet)
         for i, s in ipairs(plan.steps) do
             if current and (s.kind == "fly" or s.kind == "travel") and not s.laterDone then s.reached = nil end
             s.done = StepDone(s, here, current == nil)
-            s.waiting = not s.done and Waiting(s, gated) or nil
+            s.waiting = not s.done and (Waiting(s, gated)
+                or ((s.kind == "fly" or s.kind == "travel") and TripWaits(plan.steps, i, gated))) or nil
             if not s.done and not s.waiting then
                 current = current or i
                 left = left + 1
@@ -3206,8 +3583,8 @@ end
 -- out ("Put back" brings them back); the wish list stays.
 function Journey.StartOver()
     local st = State()
-    st.goals, st.dungeons, st.endgame, st.farm, st.focus, st.useLog = {}, {}, {}, {}, nil, nil
-    st.grindFlip = nil
+    st.goals, st.dungeons, st.endgame, st.farm, st.focus, st.useLog, st.focusBeen, st.crossed = {}, {}, {}, {}, nil, nil, nil, nil
+    st.grindFlip, st.hereZone, st.hereBusy = nil, nil, nil
     Diary("start over", "")
     if Journey.IsActive() then Journey.Replan("start over") else Journey.Start() end
 end
@@ -3489,6 +3866,15 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
     end
     if not Journey.IsActive() or not Journey.plan then return end
     if event == "BAG_UPDATE_DELAYED" then
+        -- bought what a quest waited for: it's back in the route
+        for _, b in ipairs(Journey.plan.buyFirst or {}) do
+            if ItemCount(b.id) > 0 then
+                Journey.plan.buyFirst = nil
+                Journey.Diary("bought", b.name .. ": " .. QCB.QuestName(b.quest) .. " can be done now")
+                C_Timer.After(0.5, function() if Journey.plan then Journey.Extend("you have " .. b.name) end end)
+                return
+            end
+        end
         -- looted the item your step asks for? (nothing to check on any other step)
         local s = Journey.plan.steps[Journey.Current() or 0]
         if not (s and s.kind == "collect") then return end

@@ -1,5 +1,35 @@
 Questweaver changelog
 
+5.16.0 - Mobs at your level, one zone at a time
+- The journey now looks at how strong the mobs are, not only at the quest's level. From level 20 to 54
+  it aims for mobs at your level or below, and goes higher only when there's too little else to do.
+  Below 20 and from 55 on, up to two levels above you.
+- Quests five or more levels below you are left out, unless they open at least two better ones each.
+  Quests that give little XP for the way there are left out too. The Journey page lists them with the
+  reason, and you can still add them yourself.
+- A zone is done in one visit where possible, the easier zone first, instead of going back and forth
+  between two or three.
+- In a camp you take all its quests before you go out. Quests you pass anyway come earlier.
+- Refresh ("Plan again") plans the zone you're standing in first, unless another one is clearly better
+  at your level. It keeps what you added, and the tracker says "New route planned".
+- Fixed: Refresh could send you to the other continent while you had quests to finish right there.
+- Quest somewhere else: shows how hard each zone is for you, where you are and which one is suggested,
+  three zones at a time, each with its own icon. Right-click Refresh opens it. The zone you choose
+  replaces the one you chose before.
+- When you die, the journey arrow leads to your body.
+- Quests that start with an item from one mob that wanders the whole zone (Washte Pawne, The Harvester)
+  are left out until you have the item.
+- Quest items you get from an NPC say who to talk to. When that NPC wants an item made by players
+  (Deadly Blunderbuss), the tracker says to buy it at the Auction House and the quest waits until you have it.
+- Fixed: a trip to a zone where every quest still waits for a level no longer sends you there and back.
+- Fixed: in rare cases a step said to kill mobs for a quest before the step to pick it up.
+- Fixed: with a nearly full quest log the journey could leave a quest next door behind and come back for it.
+- Fixed: when an NPC stands in several zones, a hand-in could point to another race's starting zone.
+- In our play-throughs with 18 characters from 1 to 60, 13% of the quests from level 10 on have mobs two
+  or more levels above you; in 5.15.1 it was 37%. The price: about 7% more walking and more trips across
+  the sea (19 per character instead of 15).
+- Your saved route is planned again once after this update.
+
 5.15.1 - Quest items you buy, deliveries wait
 - Journey: quest items sold by a vendor get their own step, like "Buy Coarse Thread from Abigail
   Shiel" for The Chill of Death, with the arrow and Targets on the vendor. Before, the journey only
